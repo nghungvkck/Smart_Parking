@@ -39,7 +39,88 @@ Giờ vào/ra được chốt sau chụp ảnh, trước khi đợi OCR nên th�
 
 ## 3. Cách chạy chương trình
 
-Thực hiện trên Raspberry Pi, trong dự án `/home/nghung/smart_parking`. Môi trường `nfc_env` đã có các thư viện cần thiết; OCR dùng Tesseract offline với model `eng`.
+### 3.1. Cài đặt lần đầu hoặc tạo lại môi trường
+
+Thực hiện trên **Raspberry Pi 3B+**, Raspberry Pi OS/Debian có kho gói Raspberry Pi. Môi trường hiện được kiểm tra trên Debian 13 (Trixie), ARM64. Dùng Python **3.11 trở lên**. Chép hoặc clone toàn bộ dự án vào `~/smart_parking` trước khi làm các bước dưới đây.
+
+**Cài công cụ hệ thống** (cần Internet và quyền `sudo`):
+
+```bash
+sudo apt update
+sudo apt install -y python3-venv python3-dev build-essential swig \
+  libgpiod-dev libjpeg-dev zlib1g-dev \
+  tesseract-ocr tesseract-ocr-eng espeak-ng alsa-utils \
+  device-tree-compiler rpicam-apps-core
+```
+
+`rpicam-vid` cung cấp camera; Tesseract với model `eng` cung cấp OCR offline; `espeak-ng` và `aplay` cung cấp giọng đọc tiếng Việt. Đây là công cụ hệ thống, không cài qua pip. Nếu bản Raspberry Pi OS cũ chỉ có `libcamera-vid`, chương trình cũng hỗ trợ công cụ đó; tên gói camera phụ thuộc phiên bản hệ điều hành.
+
+**Tạo môi trường Python và cài thư viện**:
+
+```bash
+cd ~/smart_parking
+python3 -m venv ~/nfc_env
+source ~/nfc_env/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirement.txt
+```
+
+Tên tệp của dự án là **`requirement.txt`**. Tệp này ghi các thư viện cần cho dự án và phiên bản đang dùng trên Pi: Blinka, SPI bitbang/busdevice cho RC522, `gpiod`, `lgpio` và Pillow cho vùng cắt OCR. HTTP server, SQLite và kiểm thử Python dùng thư viện chuẩn. Không cần Flask, OpenCV, `mfrc522` hay thư viện PN532.
+
+Nếu `~/nfc_env` đã tồn tại, chỉ kích hoạt rồi chạy lệnh cài pip ở trên; không cần tạo lại. Khi chuyển sang máy hoặc thẻ nhớ mới, sao lưu và chép riêng thư mục `data/` nếu muốn giữ thẻ, lịch sử, cấu hình, ảnh và tài khoản cũ. Nếu chưa có tài khoản, lần chạy đầu tự tạo `data/admin.json`; xem mật khẩu trực tiếp trên Pi và giữ riêng tệp đó.
+
+**Biên dịch thư viện LCD cho đúng kiến trúc máy**:
+
+```bash
+cd ~/smart_parking
+cc -O2 -Wall -Wextra -fPIC -shared \
+  ngoai_vi/native/parking-lcd-i2c.c \
+  -o ngoai_vi/native/parking-lcd-i2c.so
+```
+
+Không dùng bản `.so` ARM64 trên hệ điều hành ARM32 hoặc máy x86; biên dịch lại từ mã C như trên.
+
+**Thiết lập ngoại vi trên máy mới**:
+
+- Nối dây theo mục 1. RC522 dùng SPI bằng phần mềm trên GPIO26/13/22, LCD dùng I2C riêng trên GPIO16/20.
+- Tài khoản chạy cần quyền truy cập GPIO, camera và âm thanh. Trên Raspberry Pi OS, dùng `sudo usermod -aG gpio,video,audio "$USER"`, rồi đăng xuất và đăng nhập lại.
+- Với loa MAX98357, biên dịch và chép overlay tùy chỉnh:
+
+```bash
+cd ~/smart_parking
+dtc -@ -I dts -O dtb \
+  -o ngoai_vi/native/parking-max98357a.dtbo \
+  ngoai_vi/native/parking-max98357a-overlay.dts
+sudo install -m 644 ngoai_vi/native/parking-max98357a.dtbo \
+  /boot/firmware/overlays/parking-max98357a.dtbo
+```
+
+Thêm `dtoverlay=parking-max98357a` vào phần `[all]` của `/boot/firmware/config.txt` nếu chưa có; hệ điều hành cũ có thể dùng `/boot/config.txt` và `/boot/overlays/`. Không bật thêm overlay khác chiếm GPIO18/19/21 của loa. Khởi động lại Pi sau khi đổi cấu hình boot, rồi kiểm tra `aplay -l` có card `MAX98357A`. Pi hiện tại đã cấu hình loa nên không cần làm lại bước này khi chỉ tạo lại môi trường Python.
+
+**Kiểm tra cài đặt trước khi chạy**:
+
+```bash
+source ~/nfc_env/bin/activate
+cd ~/smart_parking
+python -m pip check
+python app.py --help
+tesseract --list-langs
+command -v rpicam-vid || command -v libcamera-vid
+command -v espeak-ng
+command -v aplay
+```
+
+Danh sách ngôn ngữ Tesseract cần có `eng`. Các lệnh trên không khởi động barrier. Có thể kiểm tra web bằng dữ liệu tạm, không mở phần cứng:
+
+```bash
+python app.py --simulate --host 127.0.0.1 --port 8081 --data "$(mktemp -d)"
+```
+
+Mở `http://127.0.0.1:8081` trên Pi; mật khẩu nằm trong `admin.json` của thư mục tạm vừa tạo. Dừng bằng Ctrl+C. Để chạy phần cứng thật, làm theo mục 3.2.
+
+### 3.2. Chạy chương trình hằng ngày
+
+Thực hiện trên Raspberry Pi, trong dự án `/home/nghung/smart_parking`. Cài môi trường theo mục 3.1 nếu chưa có; OCR dùng Tesseract offline với model `eng`.
 
 Kiểm tra trước để tránh chạy trùng ứng dụng:
 
