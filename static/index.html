@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Quản lý bãi xe</title><link rel="stylesheet" href="/style.css"><script defer src="/ui.js"></script></head>
+<body><header><a href="/" class="brand"><b>P</b> Bãi xe</a><span id="connection">Đang kết nối…</span></header>
+<main class="tabbed-app">
+<nav class="view-tabs" role="tablist" aria-label="Chế độ xem"><button id="monitor-tab" type="button" role="tab" aria-selected="true" aria-controls="monitor-panel">Giám sát</button><button id="management-tab" type="button" role="tab" aria-selected="false" aria-controls="management-panel" tabindex="-1">Quản lý</button></nav>
+<section id="monitor-panel" class="tab-panel monitor-panel" role="tabpanel" aria-labelledby="monitor-tab">
+<div class="monitor-summary">
+<article class="summary-card"><span>Xe đang trong bãi</span><strong id="occupied">—</strong><small>xe đang gửi</small></article>
+<article class="summary-card"><span>Chỗ còn trống</span><strong id="available">—</strong><small id="capacity"></small></article>
+<article id="distance-card" class="summary-card"><span>Khoảng cách tại cổng</span><strong id="distance-value">—</strong><small id="distance-status" role="status">Đang kết nối cảm biến…</small></article>
+</div>
+<section class="panel monitor-camera"><div class="title"><h2>Camera tại cổng</h2><div class="camera-actions"><span id="live-status" class="badge">Đang kết nối…</span><button id="camera-fullscreen" type="button" class="secondary">Toàn màn hình</button></div></div><div id="camera-view" class="camera-view"><img id="live-camera" alt="Camera trực tiếp tại cổng bãi xe" hidden><div id="ocr-roi" aria-hidden="true" hidden></div><p id="camera-placeholder" role="status">Đang chờ hình từ camera…</p></div>
+</section>
+<section class="panel parking-details" aria-label="Thông tin lượt gửi xe">
+<div class="title"><h2>Thông tin lượt gửi xe</h2><span id="gate" class="badge">Chờ quẹt thẻ</span></div>
+<div id="event" class="notice" role="status" hidden></div>
+<dl class="parking-fields">
+<div><dt>Biển số / dự đoán</dt><dd id="parking-plate">—</dd></div>
+<div><dt>Mã thẻ xe</dt><dd id="parking-uid">—</dd><small id="parking-card-type" class="muted"></small></div>
+<div><dt>Chủ thẻ</dt><dd id="parking-owner">—</dd></div>
+<div><dt>Giờ gửi</dt><dd id="parking-entered">—</dd></div>
+<div><dt>Giờ ra</dt><dd id="parking-exited">—</dd></div>
+<div><dt>Thời gian gửi</dt><dd id="parking-duration">—</dd></div>
+</dl>
+<div class="parking-fee"><span id="parking-fee-label">TIỀN GỬI XE</span><strong id="parking-fee" aria-live="polite">—</strong></div>
+<p id="fee-policy" class="muted"></p>
+<div class="ocr-panel"><div class="title"><h3>Nhận diện biển số</h3><button id="ocr-preview" type="button" class="secondary" disabled>Chụp &amp; đọc thử</button></div>
+
+<strong id="ocr-plate" aria-live="polite">Chưa đọc biển số</strong><p id="ocr-status" role="status">Đang kết nối…</p><small id="ocr-detail" class="muted"></small>
+<a id="ocr-photo-link" target="_blank" rel="noopener" hidden><img id="ocr-photo" alt="Ảnh chụp sau khi đọc thẻ NFC, đã đưa qua OCR" loading="lazy"></a>
+</div>
+</section>
+</section>
+<section id="management-panel" class="tab-panel" role="tabpanel" aria-labelledby="management-tab" hidden>
+<div class="heading"><div><h1>Bãi đỗ xe thông minh</h1><p>Thẻ đăng ký, khách vãng lai và lượt gửi xe.</p></div><div class="management-actions"><span id="mode" class="badge"></span><button id="reset-all" type="button" class="danger">Reset toàn bộ</button></div></div><p id="reset-message" role="status" aria-live="polite"></p>
+
+<section class="metrics"><article><span>TỔNG PHÍ ĐÃ GHI NHẬN</span><strong id="revenue">—</strong><small>Tất cả lượt đã ra</small></article></section>
+<section class="columns registration-section"><article class="panel"><h2>Đăng ký thẻ</h2><form id="card-form"><label>Mã thẻ<div class="input-row"><input name="uid" id="uid" required placeholder="04AABBCC" maxlength="30"><button type="button" id="use-uid" class="secondary">Lấy thẻ vừa quẹt</button></div></label><label>Biển số<input name="plate" required placeholder="59A1-12345" maxlength="24"></label><label>Chủ thẻ<input name="owner" placeholder="Tên chủ thẻ" maxlength="100"></label><button>Đăng ký / cập nhật</button><p id="form-message" role="status"></p></form></article><article class="panel"><h2>Thẻ đã đăng ký</h2><div class="scroll"><table><thead><tr><th>Biển số</th><th>Chủ thẻ</th><th>Mã thẻ</th></tr></thead><tbody id="cards"></tbody></table></div></article></section>
+<section class="panel"><div class="title"><h2>Xe đang trong bãi</h2><span id="active-count" class="muted"></span></div><div class="scroll"><table><thead><tr><th>Biển số</th><th>UID</th><th>Giờ vào</th><th>Ảnh vào</th></tr></thead><tbody id="active"></tbody></table></div></section>
+<section class="panel"><div class="title"><h2>Lịch sử vào / ra</h2><div class="history-actions"><span class="muted">100 lượt gần nhất</span><button id="clear-history" type="button" class="danger">Xóa lịch sử vào/ra</button></div></div><p id="history-message" role="status"></p><div class="scroll"><table><thead><tr><th>Biển số</th><th>Mã thẻ</th><th>Giờ vào</th><th>Giờ ra</th><th>Tổng tiền</th><th>Ảnh vào</th><th>Ảnh ra</th></tr></thead><tbody id="recent"></tbody></table></div></section>
+<section class="columns"><article class="panel"><h2>Cấu hình bãi xe</h2><form id="settings-form"><div class="form-grid"><label>Số chỗ<input name="capacity" type="number" min="1" max="10000" required></label><label>Phí mỗi block (đ)<input name="fee_per_block" type="number" min="0" max="10000000" required></label><label>Độ dài block (giây)<input name="billing_seconds" type="number" min="1" max="86400" required></label><label>Miễn phí đầu lượt (giây)<input name="free_seconds" type="number" min="0" max="86400" required></label></div><p class="muted">Sau thời gian miễn phí, phần còn lại làm tròn lên từng block. Với block 10 giây và phí 5.000đ: 1–10 giây tính 5.000đ, trên 10–20 giây tính 10.000đ.</p><button>Lưu cấu hình</button><p id="settings-message" role="status"></p></form></article>
+<article id="simulate-panel" class="panel" hidden><h2>Mô phỏng lượt xe</h2><form id="simulate-form"><label>Mã thẻ<input name="uid" required placeholder="04AABBCC"></label><label>Biển số / dự đoán<input name="plate" placeholder="Không bắt buộc" maxlength="24"></label><button>Quẹt thẻ mô phỏng</button><p id="simulate-message" role="status"></p></form></article></section><footer>Smart Parking · Quản lý lượt gửi xe</footer>
+</section></main></body></html>

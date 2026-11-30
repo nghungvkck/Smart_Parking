@@ -1,0 +1,44 @@
+/dts-v1/;
+/plugin/;
+
+/ {
+    compatible = "brcm,bcm2835";
+    fragment@0 {
+        target = <&i2s_clk_producer>;
+        __overlay__ {
+            status = "okay";
+            pinctrl-names = "default";
+            pinctrl-0 = <&parking_i2s_pins>;
+        };
+    };
+    fragment@1 {
+        target = <&gpio>;
+        __overlay__ {
+            parking_i2s_pins: parking_i2s_pins {
+                brcm,pins = <18 19 21>;
+                brcm,function = <4>;
+            };
+        };
+    };
+    fragment@2 {
+        target-path = "/";
+        __overlay__ {
+            parking_amp: parking-max98357a {
+                compatible = "maxim,max98357a";
+                #sound-dai-cells = <0>;
+                status = "okay";
+            };
+        };
+    };
+    fragment@3 {
+        target = <&sound>;
+        __overlay__ {
+            compatible = "simple-audio-card";
+            simple-audio-card,format = "i2s";
+            simple-audio-card,name = "MAX98357A";
+            status = "okay";
+            simple-audio-card,cpu { sound-dai = <&i2s_clk_producer>; };
+            simple-audio-card,codec { sound-dai = <&parking_amp>; };
+        };
+    };
+};
