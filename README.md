@@ -17,6 +17,8 @@ Các module nối chung GND. ECHO của HC-SR04 đi qua chia áp/chuyển mức 
 
 ## 2. Logic bãi đỗ xe
 
+### 2.1. Luồng xử lý xe vào/ra
+
 1. **Hai loại thẻ:** thẻ đã đăng ký dùng biển số và chủ thẻ đã lưu; thẻ chưa đăng ký được dùng ngay như thẻ khách vãng lai (khi đó hệ thống sẽ lưu lại mã số thẻ và mã số biển số).
 2. **Điều kiện nhận thẻ:** khi bật cảm biến khoảng cách, cả vào/ra cần số đo **2 ≤ khoảng cách < 25 cm**, tức khoảng cách của xe và thanh chắn phải dưới 25 cm. Màn hình LCD sẽ hiển thị khoảng cách cho người dùng biết.
 3. **Xe vào:** UID chưa có lượt đang đỗ thì tạo lượt vào nếu còn chỗ. Chụp ảnh mới sau khi quẹt và sau đó đưa chính ảnh đó qua model của bài toán OCR. Khách vãng lai dùng biển số/chuỗi dự đoán OCR; không đọc được thì chỉ lưu ảnh và mã số thẻ.
@@ -25,6 +27,59 @@ Các module nối chung GND. ECHO của HC-SR04 đi qua chia áp/chuyển mức 
 6. **Lượt thành công:** LCD hiển thị → loa đọc biển số (xe ra đọc thêm phí) → servo mở **1,25 giây**, giữ mở **3 giây**, đóng **1,25 giây** → giữ LCD thêm **2 giây** rồi về chờ. Servo về trung tính và tắt PWM sau mỗi chiều quay. Lỗi LCD/loa chặn bước mở cửa.
 
 Mặc định: **10 chỗ, 5.000 đồng/10 giây, miễn 0 giây**. Có thể đổi trên trang Quản lý. Phí áp dụng theo giá tại lúc ra.
+
+### 2.2. Logic hoạt động của từng ngoại vi
+
+**Đầu đọc thẻ RC522**
+
+- Đọc UID của thẻ để xác định xe vào hoặc xe ra; không ghi dữ liệu lên bộ nhớ thẻ.
+- Một lần giữ thẻ trước đầu đọc chỉ tạo một lượt xử lý. Phải rút thẻ khỏi đầu đọc liên tục ít nhất **1 giây** rồi mới quẹt lại.
+- Thẻ được xử lý lần lượt để tránh tạo trùng lượt hoặc cho nhiều xe chiếm cùng một chỗ.
+
+**Cảm biến khoảng cách HC-SR04**
+
+- Đo khoảng cách bằng xung TRIG và thời gian phản hồi ECHO. Mặc định lấy mẫu mỗi **0,25 giây**, dùng trung vị của tối đa **5 mẫu gần nhất** để giảm nhiễu.
+- Khi bật cảm biến, chỉ nhận thẻ nếu có số đo hợp lệ **2 ≤ khoảng cách < 25 cm** và số đo đó chưa quá **2 giây**. Điều kiện này áp dụng cho cả xe vào và xe ra.
+- Khoảng cách được cập nhật trên web và màn hình chờ LCD. Nếu mất ECHO hoặc số đo ngoài dải hợp lệ, hệ thống bỏ các mẫu cũ; phải có số đo mới hợp lệ mới nhận thẻ.
+- Cảm biến chỉ kiểm tra điều kiện trước khi nhận thẻ; thời gian giữ barrier mở vẫn theo cấu hình servo, không tự kéo dài theo khoảng cách.
+
+**Camera CSI và OCR**
+
+- Một luồng camera dùng chung cho hình trực tiếp trên web và ảnh chụp khi quẹt thẻ. Với lệnh chạy ở mục 3, camera hoạt động ở **1280×720, 5 FPS, JPEG 85**.
+- Khi quẹt thẻ và bật OCR, hệ thống chờ một frame mới, lưu ảnh rồi đưa chính ảnh đó qua Tesseract offline với model `eng`. Vùng cắt ROI và chế độ PSM lấy từ tham số chạy hoặc cấu hình.
+- Thời điểm vào/ra được chốt sau khi chụp ảnh, trước khi đợi OCR, để thời gian nhận diện không cộng thêm vào phí gửi xe.
+- OCR chỉ bổ sung thông tin biển số. Nếu OCR khác biển số đã lưu hoặc không nhận diện được, việc vào/ra vẫn xác định theo UID thẻ.
+- Nút **Chụp & đọc thử** chỉ nhận diện từ camera dùng chung, không ghi lượt, không phát loa và không mở barrier.
+
+**Màn hình LCD 16×4**
+
+- Khi chờ, hiển thị lời mời quẹt thẻ và khoảng cách nếu cảm biến được bật. Số đo mới không ghi đè nội dung của lượt xe đang xử lý.
+- Khi có lượt thành công, hiển thị xe vào/ra, chủ thẻ hoặc UID, biển số và thông tin phí. Xe vào hiển thị chưa thu tiền; xe ra hiển thị phí đã ghi nhận.
+- Tiếng Việt được chuyển thành ký tự không dấu để phù hợp LCD. Hệ thống đợi LCD xác nhận đã gửi đầy đủ nội dung trước khi phát loa và mở cửa.
+- Nội dung giao dịch được giữ tối thiểu **3 giây** và đến khi chuỗi ngoại vi hoàn tất. Sau chu trình servo thành công, LCD được giữ thêm **2 giây** rồi trở về màn hình chờ.
+
+**Loa MAX98357**
+
+- Sau khi LCD hiển thị thành công, loa đọc biển số của lượt xe. Các chữ và số được đọc riêng để giữ đúng cả số 0 ở đầu.
+- Xe ra được đọc thêm số tiền đã tính và lưu trong SQLite; xe vào không đọc tiền. Nếu chưa nhận diện được biển số, loa thông báo tình trạng đó.
+- Giọng đọc tiếng Việt được tạo offline bằng `espeak-ng`, chuyển thành WAV stereo **48 kHz** rồi phát qua card ALSA của MAX98357.
+- Hệ thống chờ loa đọc xong mới chuyển sang mở barrier.
+
+**Servo quay liên tục 360° và barrier**
+
+- Servo được điều khiển theo chiều quay và thời gian, không phải theo góc tuyệt đối. Khởi tạo chương trình không tự phát lệnh quay servo.
+- Mặc định dùng PWM **50 Hz**: xung **1.600 µs** quay chiều mở trong **1,25 giây**, giữ cửa mở **3 giây**, rồi xung **1.400 µs** quay chiều đóng trong **1,25 giây**.
+- Sau mỗi chiều quay, servo nhận xung trung tính **1.500 µs** trong **0,1 giây**, sau đó tắt PWM để tránh tiếp tục quay.
+- Chỉ mở cửa sau khi lượt xe đã được lưu, LCD hiển thị thành công và loa hoàn tất nếu các thiết bị đó được bật. Một worker riêng xử lý các lệnh servo, không điều khiển đồng thời từ nhiều luồng.
+
+**Xử lý khi ngoại vi gặp lỗi**
+
+- Không có số đo khoảng cách hợp lệ khi cảm biến đang bật: từ chối lượt quẹt, không ghi lượt xe và không mở barrier.
+- Camera hoặc OCR lỗi: vẫn xử lý theo thẻ, ghi thông tin có được và hiển thị cảnh báo trên web; có thể không có ảnh hoặc biển số nhận diện.
+- LCD hoặc loa lỗi: lượt đã lưu không bị hoàn tác, nhưng bước mở barrier bị chặn. Servo lỗi cũng được ghi cảnh báo, không xóa lượt đã lưu.
+- Các worker tự thử kết nối lại sau sự cố: mặc định **5 giây** với RC522, LCD và cảm biến; **3 giây** với camera.
+
+Các giá trị trên là cấu hình mặc định hoặc giá trị của lệnh chạy ở mục 3. Có thể điều chỉnh tham số tương ứng trong **`config/settings.py`**.
 
 ## 3. Cách chạy chương trình
 
@@ -67,6 +122,8 @@ Mở web tại `http://<IP-của-Pi>:8080`, đăng nhập tài khoản **admin**
 ## 4. Cấu trúc mã nguồn
 
 ```text
+OCR.md                              Phân tích chi tiết bài toán nhận diện biển số
+NFC.md                              Phân tích chi tiết bài toán nhận diện thẻ
 app.py                              Điểm chạy chương trình
 requirement.txt                     Danh sách thư viện Python cần cài
 config/
@@ -100,3 +157,5 @@ tests/                              Kiểm tra hồi quy Python và JavaScript
   native/                           Kiểm tra giao thức I2C của thư viện C
 data/                               Dữ liệu thật, tài khoản và ảnh; không đưa vào Git
 ```
+
+Tài liệu chuyên đề: [Bài toán OCR](OCR.md) và [Bài toán NFC/RFID](NFC.md).
