@@ -3,6 +3,7 @@
 Enable only after verifying 3.3V-safe SDA/SCL (level shifter for 5V pullups).
 Common backpack mapping: P0 RS, P1 RW, P2 E, P3 backlight, P4..7 D4..7.
 """
+from config.settings import lcd as config, system
 from concurrent.futures import Future
 import logging
 import queue
@@ -12,6 +13,7 @@ import unicodedata
 
 
 def ascii_text(value):
+    """Bỏ dấu tiếng Việt và ký tự điều khiển để LCD ROM ASCII hiển thị được."""
     value = str(value).replace('đ', 'd').replace('Đ', 'D')
     value = unicodedata.normalize('NFD', value)
     return ' '.join(''.join(c for c in value if not unicodedata.combining(c))
@@ -19,6 +21,7 @@ def ascii_text(value):
 
 
 def event_lines(event):
+    """Chuyển kết quả lượt xe thành bốn dòng; không hiện tiền cho lượt vào."""
     if not event.get('ok'):
         return ('THE BI TU CHOI', ascii_text(event.get('message', '')),
                 'Kiem tra tren web', '')
@@ -35,29 +38,30 @@ def frame(lines, offset=0):
     """Scroll long names/plates/amounts without discarding their suffixes."""
     result = []
     for line in lines:
-        if len(line) > 16:
-            padded = line + '   '
+        if len(line) > config.WIDTH:
+            padded = line + config.SCROLL_PADDING
             start = offset % len(padded)
-            line = (padded + padded)[start:start+16]
-        result.append(line[:16].ljust(16))
+            line = (padded + padded)[start:start+config.WIDTH]
+        result.append(line[:config.WIDTH].ljust(config.WIDTH))
     return tuple(result)
 
 
 class LCD16x4:
-    def __init__(self, address=None):
+    def __init__(self, address=config.ADDRESS):
         # Lazy imports: disabled LCD and simulation never access these GPIOs.
+        """Dò đúng PCF8574 rồi khởi tạo HD44780 theo chuỗi 4-bit; lỗi sẽ trả bus."""
         from ngoai_vi.lcd_bus import NativeI2C
         self.bus = NativeI2C()
         self.locked = False
         try:
-            deadline = time.monotonic() + 1
+            deadline = time.monotonic() + config.LOCK_TIMEOUT
             while not self.bus.try_lock():
                 if time.monotonic() > deadline:
                     raise TimeoutError('LCD I2C lock')
-                time.sleep(.01)
+                time.sleep(config.LOCK_POLL_SECONDS)
             self.locked = True
             addresses = self.bus.scan()
-            candidates = [a for a in addresses if 0x20 <= a <= 0x27 or 0x38 <= a <= 0x3f]
+            candidates = [a for a in addresses if a in config.ADDRESSES]
             if address is None:
                 if len(candidates) != 1:
                     raise RuntimeError('LCD: expected one PCF8574 address, found ' +
@@ -66,8 +70,8 @@ class LCD16x4:
             if address not in addresses:
                 raise RuntimeError('LCD not responding at ' + hex(address))
             self.address = address
-            time.sleep(.05)
-            for delay in (.005, .001, .001):
+            time.sleep(config.POWER_ON_SECONDS)
+            for delay in config.INIT_DELAYS:
                 self.nibble(0x30)
                 time.sleep(delay)
             self.nibble(0x20)
@@ -79,39 +83,44 @@ class LCD16x4:
             raise
 
     def nibble(self, value):
+        """Gửi 4 bit và xung Enable; bật đèn nền, giữ RW ở chế độ ghi."""
         value |= 0x08  # backlight; RW stays low
         self.bus.writeto(self.address, bytes((value, value | 0x04, value)))
-        time.sleep(.0001)
+        time.sleep(config.NIBBLE_SECONDS)
 
     def byte(self, value, data=False):
+        """Gửi nibble cao trước; lệnh clear/home cần thời gian chờ dài hơn."""
         rs = 1 if data else 0
         self.nibble((value & 0xf0) | rs)
         self.nibble(((value << 4) & 0xf0) | rs)
         if not data and value in (1, 2):
-            time.sleep(.002)
+            time.sleep(config.CLEAR_SECONDS)
 
     @staticmethod
     def port_bytes(value, data=False):
+        """Đóng gói một byte thành sáu mức cổng để gửi gộp trong một lần I2C."""
         rs = 0x01 if data else 0
         high = (value & 0xf0) | 0x08 | rs
         low = ((value << 4) & 0xf0) | 0x08 | rs
         return bytes((high, high | 0x04, high, low, low | 0x04, low))
 
     def write_data(self, text):
+        """Gộp ký tự thành một payload để giảm số syscall GPIO."""
         payload = b''.join(self.port_bytes(ord(char), True) for char in text)
         if payload:
             self.bus.writeto(self.address, payload)
 
     def show(self, lines):
+        """Ẩn màn hình khi nạp frame; chỉ ghi dòng thay đổi và cache khi truyền thành công."""
         lines = tuple(lines)
-        if len(lines) != 4 or any(len(line) != 16 for line in lines):
-            raise ValueError('LCD frame must contain four rows of sixteen characters')
+        if len(lines) != config.ROWS or any(len(line) != config.WIDTH for line in lines):
+            raise ValueError(f'LCD frame must contain {config.ROWS} rows of {config.WIDTH} characters')
         if self.previous == lines:
             return
         # Hide characters, load all four rows, then reveal the complete frame.
         # Backlight stays on. Cache only a successfully transmitted full frame.
         payload = bytearray(self.port_bytes(0x08))
-        for row, (address, line) in enumerate(zip((0x00, 0x40, 0x10, 0x50), lines)):
+        for row, (address, line) in enumerate(zip(config.ROW_ADDRESSES, lines)):
             if self.previous is not None and self.previous[row] == line:
                 continue
             payload.extend(self.port_bytes(0x80 | address))
@@ -122,6 +131,7 @@ class LCD16x4:
         self.previous = lines
 
     def close(self):
+        """Nhả khóa trước khi đóng native handle để không giữ bus sau lỗi."""
         try:
             if self.locked:
                 self.bus.unlock()
@@ -132,7 +142,8 @@ class LCD16x4:
 
 class ParkingLCD:
     """Latest-event display with confirmation after the complete first frame."""
-    def __init__(self, address=None, factory=None):
+    def __init__(self, address=config.ADDRESS, factory=None):
+        """Chỉ giữ sự kiện mới nhất; khởi tạo màn hình thật diễn ra ở worker."""
         self.factory = factory or (lambda: LCD16x4(address))
         self.events = queue.Queue(maxsize=1)
 
@@ -141,11 +152,13 @@ class ParkingLCD:
         self.distance_cm = None
 
     def set_distance(self, cm, status=''):
+        """Chia sẻ số đo với worker LCD dưới khóa riêng."""
         with self.distance_lock:
             self.distance_enabled = True
             self.distance_cm = cm
 
     def idle_lines(self):
+        """Sinh màn hình chờ; không thay thế màn hình giao dịch đang được giữ."""
         with self.distance_lock:
             if not self.distance_enabled:
                 return ('BAI DO XE', 'Moi quet the', '', '')
@@ -155,6 +168,7 @@ class ParkingLCD:
                 'HC-SR04' if cm is not None else 'Khong co so do')
 
     def submit(self, event, hold_until=None):
+        """Thay sự kiện cũ chưa hiển thị; Future chỉ xong sau khi frame thật đã gửi."""
         completion = Future()
         try:
             _, _, previous, _ = self.events.get_nowait()
@@ -165,6 +179,7 @@ class ParkingLCD:
         return completion
 
     def run(self, stop):
+        """Giữ frame giao dịch đến khi hết thời gian và chuỗi loa/servo đã hoàn tất."""
         display = None
         lines = ('BAI DO XE', 'Moi quet the', '', '')
         started = time.monotonic()
@@ -176,7 +191,7 @@ class ParkingLCD:
         try:
             while not stop.is_set():
                 try:
-                    _, event, completion, hold_until = self.events.get(timeout=.05)
+                    _, event, completion, hold_until = self.events.get(timeout=config.QUEUE_POLL_SECONDS)
                     if completion.cancelled():
                         continue
                     lines = event_lines(event)
@@ -201,21 +216,21 @@ class ParkingLCD:
                     if pending:
                         # Keep the frame for at least three seconds and until outputs finish.
                         started = time.monotonic()
-                        expires = started + 3
+                        expires = started + config.EVENT_HOLD_SECONDS
                         pending = False
                         if completion is not None and not completion.done():
                             completion.set_result(None)
                 except Exception as exc:
                     if completion is not None and not completion.done():
                         completion.set_exception(exc)
-                    logging.exception('LCD: retry in 5 seconds; parking remains available')
+                    logging.exception('LCD: retry in %s seconds; parking remains available', system.DEVICE_RETRY_SECONDS)
                     if display is not None:
                         try:
                             display.close()
                         except Exception:
                             logging.exception('Release LCD')
                         display = None
-                    stop.wait(5)
+                    stop.wait(system.DEVICE_RETRY_SECONDS)
                     continue
         finally:
             if completion is not None and not completion.done():

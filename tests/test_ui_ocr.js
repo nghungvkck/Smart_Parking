@@ -2,6 +2,7 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
+const {execFileSync}=require('node:child_process');
 const elements=new Map();
 const html=fs.readFileSync(__dirname+'/../app/static/index.html','utf8');
 const validIds=new Set([...html.matchAll(/id="([^"]+)"/g)].map(m=>m[1]));
@@ -25,6 +26,11 @@ const context=vm.createContext({document:{getElementById:element,createElement:(
  history:{replaceState(){}},location:{hash:''},window:{confirm:()=>false},
  ResizeObserver:class{observe(){}},setTimeout(){},setInterval(){},console,
  fetch:async()=>({ok:true,json:async()=>structuredClone(snapshot)})});
+// Nạp đúng tham số Python dùng trên server để phát hiện cấu hình UI bị lệch.
+const configJSON=execFileSync(process.env.PYTHON||'python3',
+ ['-c','import json; from config.settings import public_config; print(json.dumps(public_config()))'],
+ {cwd:__dirname+'/..',encoding:'utf8'});
+vm.runInContext('const PARKING_UI = Object.freeze('+configJSON+');',context);
 vm.runInContext(fs.readFileSync(__dirname+'/../app/static/ui.js','utf8'),context);
 (async()=>{
  await vm.runInContext('refresh()',context);

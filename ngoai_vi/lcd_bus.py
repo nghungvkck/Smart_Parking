@@ -1,13 +1,14 @@
 """Native open-drain I2C for LCD on BCM20/SCL and BCM16/SDA."""
+from config.settings import lcd as config, paths
 import ctypes
 import errno
-from pathlib import Path
 import threading
 
 
 class NativeI2C:
     def __init__(self):
-        library = Path(__file__).resolve().parent/'native'/'parking-lcd-i2c.so'
+        """Khai báo ABI ctypes rồi giữ handle GPIO native; không mở thêm bus Blinka."""
+        library = paths.LCD_LIBRARY
         self.lib = ctypes.CDLL(str(library), use_errno=True)
         self.lib.lcd_i2c_open.argtypes = []
         self.lib.lcd_i2c_open.restype = ctypes.c_int
@@ -20,15 +21,18 @@ class NativeI2C:
         self.handle = self.lib.lcd_i2c_open()
         if self.handle < 0:
             code = ctypes.get_errno() or errno.EIO
-            raise OSError(code, 'Cannot claim LCD GPIO16/20')
+            raise OSError(code, f'Cannot claim LCD GPIO{config.SDA_BCM}/{config.SCL_BCM}')
 
     def try_lock(self):
+        """Thử lấy khóa bus không chặn để bên gọi tự áp dụng deadline."""
         return self._lock.acquire(blocking=False)
 
     def unlock(self):
+        """Trả khóa sau khi người dùng bus hoàn tất."""
         self._lock.release()
 
     def writeto(self, address, buffer):
+        """Truyền một payload và chuyển errno native thành OSError của Python."""
         if self.handle < 0:
             raise OSError(errno.EBADF, 'LCD I2C is closed')
         data = bytes(buffer)
@@ -38,8 +42,9 @@ class NativeI2C:
             raise OSError(code, 'LCD I2C transfer failed')
 
     def scan(self):
+        """Chỉ dò các địa chỉ PCF8574; bỏ qua NACK, giữ lỗi bus thật cho bên gọi."""
         addresses = []
-        for address in (*range(0x20, 0x28), *range(0x38, 0x40)):
+        for address in config.ADDRESSES:
             try:
                 self.writeto(address, b'')
             except OSError as exc:
@@ -50,6 +55,7 @@ class NativeI2C:
         return addresses
 
     def deinit(self):
+        """Đóng handle một lần để tránh đóng nhầm descriptor đã được hệ thống tái dùng."""
         if self.handle >= 0:
             handle, self.handle = self.handle, -1
             self.lib.lcd_i2c_close(handle)

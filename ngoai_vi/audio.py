@@ -1,4 +1,5 @@
 """Offline Vietnamese announcements; audio failures never alter parking records."""
+from config.settings import audio as config, system
 import array
 from concurrent.futures import Future
 import logging
@@ -20,6 +21,7 @@ LETTERS = dict(zip('ABCDEFGHIJKLMNOPQRSTUVWXYZ', (
 
 
 def plate_words(plate):
+    """Đọc từng chữ/số riêng biệt để không làm mất số 0 đầu biển số."""
     text = unicodedata.normalize('NFKD', str(plate).upper())
     words = [DIGITS[int(c)] if c in '0123456789' else LETTERS[c]
              for c in text if c in '0123456789' or c in LETTERS]
@@ -27,6 +29,7 @@ def plate_words(plate):
 
 
 def number_words(number):
+    """Đọc phí nguyên không âm bằng tiếng Việt theo từng nhóm ba chữ số."""
     if type(number) is not int or number < 0:
         raise ValueError('Fee must be a nonnegative integer')
     if number == 0:
@@ -62,6 +65,7 @@ def number_words(number):
 
 
 def event_phrase(event):
+    """Chỉ đọc lượt đã thành công; chỉ xe ra mới đọc số tiền đã commit."""
     if not event.get('ok') or event.get('action') not in ('entry', 'exit'):
         return None
     if event.get('plate') == 'Chưa nhận diện':
@@ -77,9 +81,9 @@ def event_phrase(event):
 
 
 # Fixed linear gain and a single peak limit preserve the original speech waveform.
-SPEECH_GAIN = 4.0
-SPEECH_PEAK = 32700
-SPEECH_RATE = 48000
+SPEECH_GAIN = config.SPEECH_GAIN
+SPEECH_PEAK = config.SPEECH_PEAK
+SPEECH_RATE = config.SPEECH_RATE
 
 
 def prepare_wave(source, destination):
@@ -109,11 +113,13 @@ def prepare_wave(source, destination):
 
 
 class ParkingAudio:
-    def __init__(self, device='plughw:CARD=MAX98357A,DEV=0'):
+    def __init__(self, device=config.DEVICE):
+        """Tạo hàng đợi hữu hạn để giao dịch không phải đợi tổng hợp giọng ngay."""
         self.device = device
-        self.events = queue.Queue(maxsize=16)
+        self.events = queue.Queue(maxsize=config.QUEUE_SIZE)
 
     def submit(self, event):
+        """Xếp câu đọc cùng Future; lượt không có câu đọc được hoàn tất ngay."""
         completion = Future()
         phrase = event_phrase(event)
         if phrase:
@@ -123,6 +129,7 @@ class ParkingAudio:
         return completion
 
     def command(self, args, stop, timeout, text=None):
+        """Chạy lệnh âm thanh có timeout/dừng; thu hồi tiến trình con ở mọi nhánh."""
         with subprocess.Popen(args, stdin=subprocess.PIPE if text is not None else subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                               text=True) as process:
@@ -133,7 +140,7 @@ class ParkingAudio:
                     if stop.is_set():
                         return False
                     try:
-                        _, error = process.communicate(text if first else None, timeout=.1)
+                        _, error = process.communicate(text if first else None, timeout=system.WORKER_POLL_SECONDS)
                         if process.returncode:
                             raise RuntimeError((error or 'Audio command failed')[-500:])
                         return True
@@ -145,30 +152,32 @@ class ParkingAudio:
                 if process.poll() is None:
                     process.terminate()
                     try:
-                        process.communicate(timeout=1)
+                        process.communicate(timeout=config.STOP_TIMEOUT)
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.communicate()
 
     def speak(self, phrase, stop):
+        """Tạo WAV tiếng Việt, đổi sang stereo 48 kHz rồi phát đúng card ALSA."""
         with tempfile.TemporaryDirectory(prefix='parking-speech-') as folder:
             raw, ready = Path(folder)/'raw.wav', Path(folder)/'ready.wav'
-            if not self.command(['espeak-ng', '-v', 'vi', '-s', '115', '-a', '55',
-                                 '-w', str(raw), '--stdin'], stop, 15, phrase):
+            if not self.command([config.SYNTH_COMMAND, '-v', config.VOICE, '-s', str(config.SPEECH_SPEED), '-a', str(config.SYNTH_AMPLITUDE),
+                                 '-w', str(raw), '--stdin'], stop, config.SYNTH_TIMEOUT, phrase):
                 return False
             if stop.is_set():
                 return False
             prepare_wave(raw, ready)
             if stop.is_set():
                 return False
-            return self.command(['aplay', '-q', '-D', self.device, str(ready)], stop, 60)
+            return self.command([config.PLAY_COMMAND, '-q', '-D', self.device, str(ready)], stop, config.PLAY_TIMEOUT)
 
     def run(self, stop, update):
+        """Đọc tuần tự hàng đợi; báo lỗi Future nhưng giữ worker cho lượt kế tiếp."""
         update(audio='Sẵn sàng · MAX98357A')
         try:
             while not stop.is_set():
                 try:
-                    phrase, completion = self.events.get(timeout=.1)
+                    phrase, completion = self.events.get(timeout=system.WORKER_POLL_SECONDS)
                 except queue.Empty:
                     continue
                 try:

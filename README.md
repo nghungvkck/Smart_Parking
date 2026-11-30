@@ -69,6 +69,16 @@ Tên tệp của dự án là **`requirement.txt`**. Tệp này ghi các thư vi
 
 Nếu `~/nfc_env` đã tồn tại, chỉ kích hoạt rồi chạy lệnh cài pip ở trên; không cần tạo lại. Khi chuyển sang máy hoặc thẻ nhớ mới, sao lưu và chép riêng thư mục `data/` nếu muốn giữ thẻ, lịch sử, cấu hình, ảnh và tài khoản cũ. Nếu chưa có tài khoản, lần chạy đầu tự tạo `data/admin.json`; xem mật khẩu trực tiếp trên Pi và giữ riêng tệp đó.
 
+**Sinh file native từ cấu hình chung** (không mở GPIO hoặc sửa boot):
+
+```bash
+cd ~/smart_parking
+source ~/nfc_env/bin/activate
+python -m config.settings --export-native
+```
+
+Lệnh này sinh `ngoai_vi/native/parking-config.h` và `parking-max98357a-overlay.dts` từ `config/settings.py`. Đây là file phục vụ biên dịch, không chỉnh tham số trực tiếp trong các file được sinh.
+
 **Biên dịch thư viện LCD cho đúng kiến trúc máy**:
 
 ```bash
@@ -160,7 +170,8 @@ ngoai_vi/
   distance.py          Cảm biến HC-SR04
   lcd.py, lcd_bus.py    LCD và giao tiếp I2C
   audio.py, gate.py     Loa và điều khiển barrier
-  native/              Thư viện I2C C và overlay âm thanh
+  native/              Thư viện I2C C và DTBO đã biên dịch
+config/settings.py     File duy nhất chứa mọi tham số, có chú thích tiếng Việt
 tests/                 Kiểm tra hồi quy bằng dữ liệu tạm, giả lập phần cứng
 data/                  Dữ liệu thật, tài khoản và ảnh; không đưa vào Git
 ```
@@ -176,3 +187,35 @@ node tests/test_ui_ocr.js
 cc -Wall -Wextra tests/native/test-parking-lcd-i2c.c -o /tmp/parking-lcd-test
 /tmp/parking-lcd-test
 ```
+
+## 5. Chỉnh tham số trong một file duy nhất
+
+Tất cả tham số vận hành nằm trong **`config/settings.py`**, có chú thích ý nghĩa và đơn vị. Mở bằng:
+
+```bash
+nano ~/smart_parking/config/settings.py
+```
+
+Các `class` trong file chỉ để chia nhóm, không phải thiết bị và không cần tạo đối tượng. Giữ nguyên tên nhóm/tham số, sửa giá trị bên phải dấu `=`:
+
+| Nhóm trong `settings.py` | Tham số |
+|---|---|
+| `paths` | Đường dẫn dữ liệu, giao diện, SQLite, tài khoản và thư viện native |
+| `system` | Cổng web, bật/tắt thiết bị, mô phỏng, timeout chung và log |
+| `parking` | Sức chứa/giá phí mặc định, giới hạn form, lịch sử, ngưỡng khoảng cách và timeout chuỗi ngoại vi |
+| `peripherals` | GPIO BCM, SPI RC522, thời gian rút thẻ, xung/thời gian servo và HC-SR04 |
+| `camera` | Độ phân giải, FPS, JPEG quality, thời hạn frame và nối lại camera |
+| `ocr` | ROI, PSM, timeout, độ tin cậy, model ngôn ngữ và giới hạn ảnh |
+| `audio` | Card ALSA, tốc độ/âm lượng đọc, WAV và chân I2S của MAX98357A |
+| `lcd` | Kích thước LCD, địa chỉ PCF8574, GPIO I2C và timing Python/native |
+| `ui` | Chu kỳ cập nhật trình duyệt và locale |
+
+Ví dụ trong nhóm `camera`, đặt `FPS = 5` và `JPEG_QUALITY = 85`. Trong nhóm `peripherals`, `SERVO_OPEN_SECONDS`/`SERVO_CLOSE_SECONDS` là thời gian quay, `GATE_HOLD_SECONDS` là thời gian giữ cửa mở; đều tính bằng giây.
+
+Sau khi sửa, dừng đúng tiến trình rồi chạy lại để nạp cấu hình mới; không mở bản thứ hai đang giữ camera/GPIO. Cờ CLI được truyền rõ ràng vẫn ưu tiên hơn mặc định: `--camera-fps`, `--port`, `--lcd`/`--no-lcd`, `--servo`/`--no-servo`, `--distance`/`--no-distance`, `--ocr`/`--no-ocr`, `--audio`/`--no-audio`.
+
+**Giá phí và sức chứa đã lưu** tiếp tục đổi trên trang Quản lý. `parking.DEFAULT_SETTINGS` chỉ áp dụng cho SQLite mới hoặc Reset toàn bộ; sửa mặc định không tự ghi đè dữ liệu đang dùng. Mật khẩu vẫn ở `data/admin.json`, không đưa vào file cấu hình.
+
+**GPIO/timing native LCD hoặc chân I2S:** sửa tham số trong `settings.py`, chạy `python -m config.settings --export-native`, rồi làm lại bước biên dịch LCD/cài overlay ở mục 3.1. Đổi overlay cần reboot Pi. File header/DTS được sinh nằm trong `ngoai_vi/native/`; không chỉnh chúng trực tiếp. Các mã thanh ghi/bit cố định của giao thức RC522 và HD44780 vẫn nằm trong driver.
+
+Giao diện nạp `/config.js` từ cùng cấu hình Python, dùng chung giới hạn nhập và thông tin reset với backend. Các hàm Python có docstring; xử lý khóa, SQLite, OCR, Future giữ LCD, servo, ECHO, SPI, I2C và các hàm JavaScript khó đọc có chú thích tại chỗ.

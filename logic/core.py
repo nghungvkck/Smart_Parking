@@ -1,4 +1,5 @@
 """Persistent parking ledger. All mutations use SQLite transactions."""
+from config.settings import parking as config
 import math
 import re
 import sqlite3
@@ -6,20 +7,22 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from logic.plate_ocr import normalize_plate, plate_key
+from logic.plate_ocr import normalize_plate
 
-DEFAULT_SETTINGS = dict(capacity=10, fee_per_block=5000, billing_seconds=10, free_seconds=0)
+DEFAULT_SETTINGS = config.DEFAULT_SETTINGS
 
 
 def normalize_uid(value):
+    """Chuẩn hóa UID dạng hex, bỏ dấu phân cách và giới hạn số byte hợp lệ."""
     uid = re.sub(r"[ :\-]", "", str(value)).upper()
-    if not re.fullmatch(r"(?:[0-9A-F]{2}){4,10}", uid):
-        raise ValueError("UID cần 4–10 byte dạng hex, ví dụ 04AABBCC.")
+    if not re.fullmatch(rf"(?:[0-9A-F]{{2}}){{{config.UID_MIN_BYTES},{config.UID_MAX_BYTES}}}", uid):
+        raise ValueError(f"UID cần {config.UID_MIN_BYTES}–{config.UID_MAX_BYTES} byte dạng hex, ví dụ 04AABBCC.")
     return uid
 
 
 class Ledger:
     def __init__(self, path):
+        """Tạo schema nếu thiếu; chỉ chèn mặc định chưa có để giữ cấu hình đã lưu."""
         self.path = str(path)
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
@@ -42,7 +45,8 @@ class Ledger:
 
     @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=10)
+        """Mỗi thao tác dùng kết nối riêng; tự commit/rollback và luôn đóng SQLite."""
+        db = sqlite3.connect(self.path, timeout=config.DB_TIMEOUT_SECONDS)
         db.row_factory = sqlite3.Row
         db.execute('PRAGMA foreign_keys=ON')
         try:
@@ -52,12 +56,13 @@ class Ledger:
             db.close()
 
     def settings(self):
+        """Lấy cấu hình đang áp dụng trong SQLite, không đọc lại mặc định từ mã."""
         with self.connect() as db:
             return dict(db.execute('SELECT key,value FROM settings').fetchall())
 
     def update_settings(self, data):
-        limits = {'capacity': (1,10000), 'fee_per_block': (0,10000000),
-                  'billing_seconds': (1,86400), 'free_seconds': (0,86400)}
+        """Kiểm tra đủ trường và giới hạn; không hạ sức chứa dưới số xe đang đỗ."""
+        limits = config.SETTING_LIMITS
         if set(data) != set(limits):
             raise ValueError('Thiếu hoặc thừa mục cấu hình.')
         for key, value in data.items():
@@ -71,10 +76,11 @@ class Ledger:
             db.executemany('UPDATE settings SET value=? WHERE key=?', [(v,k) for k,v in data.items()])
 
     def register(self, uid, plate, owner=''):
+        """Đăng ký hoặc cập nhật thẻ; bỏ nhãn vãng lai nhưng giữ nguyên lượt cũ."""
         uid = normalize_uid(uid)
         plate, owner = str(plate).strip().upper(), str(owner).strip()
-        if not plate or len(plate)>24 or len(owner)>100:
-            raise ValueError('Nhập biển số tối đa 24 ký tự, tên tối đa 100 ký tự.')
+        if not plate or len(plate)>config.PLATE_MAX_LENGTH or len(owner)>config.OWNER_MAX_LENGTH:
+            raise ValueError(f'Nhập biển số tối đa {config.PLATE_MAX_LENGTH} ký tự, tên tối đa {config.OWNER_MAX_LENGTH} ký tự.')
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             db.execute('INSERT INTO cards VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET plate=excluded.plate,owner=excluded.owner', (uid,plate,owner))
@@ -82,9 +88,11 @@ class Ledger:
         return uid
 
     def scan(self, uid, photo=None, now=None):
+        """Lối gọi tương thích để xử lý thẻ không kèm kết quả OCR."""
         return self.scan_card(uid, photo=photo, now=now)
 
     def scan_plate(self, uid, plate, photo=None, now=None):
+        """Lối gọi xử lý thẻ có biển số OCR dự kiến."""
         return self.scan_card(uid, ocr_plate=plate, photo=photo, now=now)
 
     def scan_card(self, uid, ocr_plate=None, photo=None, now=None):
@@ -94,8 +102,9 @@ class Ledger:
         if type(now) not in (int, float) or not math.isfinite(now):
             raise ValueError('Thời điểm lượt xe không hợp lệ.')
         candidate = str(ocr_plate).strip().upper() if isinstance(ocr_plate, str) else ''
-        candidate = (normalize_plate(candidate) or candidate[:24]) if re.search(r'[A-Z0-9]', candidate) else ''
+        candidate = (normalize_plate(candidate) or candidate[:config.PLATE_MAX_LENGTH]) if re.search(r'[A-Z0-9]', candidate) else ''
         with self.connect() as db:
+            # Giữ khóa ghi từ lúc đọc thẻ/sức chứa đến lúc commit: hai xe không lấy cùng chỗ.
             db.execute('BEGIN IMMEDIATE')
             card = db.execute('SELECT * FROM cards WHERE uid=?', (uid,)).fetchone()
             visitor = db.execute('SELECT 1 FROM visitor_cards WHERE uid=?', (uid,)).fetchone()
@@ -104,9 +113,11 @@ class Ledger:
             owner = card['owner'] if registered else ''
             visit = db.execute('SELECT * FROM visits WHERE uid=? AND exited IS NULL', (uid,)).fetchone()
             settings = dict(db.execute('SELECT key,value FROM settings').fetchall())
+            # Xử lý xe ra trước nhánh kiểm tra bãi đầy; UID quyết định lượt, OCR không quyết định.
             if visit:
                 duration = max(0, now - visit['entered'])
                 billable = max(0, duration - settings['free_seconds'])
+                # Dùng biểu phí tại lúc ra và làm tròn lên từng block, không làm tròn tiền trung gian.
                 fee = math.ceil(billable/settings['billing_seconds'])*settings['fee_per_block']
                 db.execute('UPDATE visits SET exited=?,exit_photo=?,fee=? WHERE id=?',
                            (now, photo, fee, visit['id']))
@@ -149,9 +160,10 @@ class Ledger:
         return counts
 
     def snapshot(self):
+        """Tổng hợp xe, lịch sử và phí đã ghi nhận cho giao diện quản lý."""
         with self.connect() as db:
             active = [dict(r) for r in db.execute('SELECT * FROM visits WHERE exited IS NULL ORDER BY entered DESC')]
-            recent = [dict(r) for r in db.execute('SELECT * FROM visits ORDER BY id DESC LIMIT 100')]
+            recent = [dict(r) for r in db.execute('SELECT * FROM visits ORDER BY id DESC LIMIT ?', (config.HISTORY_LIMIT,))]
             cards = [dict(r) for r in db.execute(
                 'SELECT * FROM cards WHERE uid NOT IN (SELECT uid FROM visitor_cards) ORDER BY plate')]
             revenue = db.execute('SELECT coalesce(sum(fee),0) FROM visits WHERE exited IS NOT NULL').fetchone()[0]

@@ -11,31 +11,37 @@
 #include <time.h>
 #include <unistd.h>
 #include <linux/gpio.h>
+#include "parking-config.h"
 
 #define SDA 1U
 #define SCL 2U
+/* Dùng CLOCK_MONOTONIC để mốc timeout không bị nhảy theo giờ hệ thống. */
 static uint64_t clock_ns(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec * 1000000000ULL + (uint64_t)t.tv_nsec;
 }
+/* Busy-wait ngắn cho cạnh I2C; nanosleep trên Linux có thể trễ quá chu kỳ bus. */
 static void half_cycle(void) {
-    uint64_t until = clock_ns() + 5000;
+    uint64_t until = clock_ns() + LCD_HALF_CYCLE_NS;
     while (clock_ns() < until) {}
 }
+/* OPEN_DRAIN: giá trị 1 nhả line cho điện trở kéo lên, không chủ động cấp 5 V. */
 static int drive(int fd, uint64_t values) {
     struct gpio_v2_line_values v = {.bits = values, .mask = SDA | SCL};
     return ioctl(fd, GPIO_V2_LINE_SET_VALUES_IOCTL, &v);
 }
+/* Đọc cả hai line trong cùng ioctl để quan sát mức SCL/SDA nhất quán. */
 static int levels(int fd, uint64_t *bits) {
     struct gpio_v2_line_values v = {.mask = SDA | SCL};
     if (ioctl(fd, GPIO_V2_LINE_GET_VALUES_IOCTL, &v) < 0) return -1;
     *bits = v.bits;
     return 0;
 }
+/* Nhả SCL và đợi slave hết clock stretching; timeout ngăn bus bị treo vô hạn. */
 static int clock_high(int fd, uint64_t data) {
     if (drive(fd, data | SCL) < 0) return -1;
-    uint64_t deadline = clock_ns() + 50000000ULL, bits;
+    uint64_t deadline = clock_ns() + LCD_CLOCK_STRETCH_NS, bits;
     do {
         if (levels(fd, &bits) < 0) return -1;
         if (bits & SCL) { half_cycle(); return 0; }
@@ -43,6 +49,7 @@ static int clock_high(int fd, uint64_t data) {
     errno = ETIMEDOUT;
     return -1;
 }
+/* STOP phải kéo SDA từ thấp lên cao trong lúc SCL đang cao. */
 static int stop_bus(int fd) {
     if (drive(fd, 0) < 0) return -1;
     half_cycle();
@@ -51,6 +58,7 @@ static int stop_bus(int fd) {
     half_cycle();
     return 0;
 }
+/* Gửi MSB trước rồi đọc ACK thứ chín; thay SDA chỉ trong pha SCL thấp. */
 static int send_byte(int fd, unsigned value) {
     uint64_t previous = 0;
     for (int i = 7; i >= 0; --i) {
@@ -73,13 +81,14 @@ static int send_byte(int fd, unsigned value) {
     if (bits & SDA) { errno = ENXIO; return -1; }
     return 0;
 }
+/* Handle trả về sở hữu cả hai GPIO; đóng chip fd không làm mất line request. */
 int lcd_i2c_open(void) {
-    int chip = open("/dev/gpiochip0", O_RDONLY | O_CLOEXEC);
+    int chip = open(LCD_GPIO_CHIP, O_RDONLY | O_CLOEXEC);
     if (chip < 0) return -1;
     struct gpio_v2_line_request req;
     memset(&req, 0, sizeof(req));
-    req.offsets[0] = 16;
-    req.offsets[1] = 20;
+    req.offsets[0] = LCD_SDA_BCM;
+    req.offsets[1] = LCD_SCL_BCM;
     req.num_lines = 2;
     snprintf(req.consumer, sizeof(req.consumer), "parking-lcd-i2c");
     req.config.flags = GPIO_V2_LINE_FLAG_OUTPUT | GPIO_V2_LINE_FLAG_OPEN_DRAIN;
@@ -93,6 +102,7 @@ int lcd_i2c_open(void) {
     errno = saved;
     return rc < 0 ? -1 : req.fd;
 }
+/* Phát START/address/data/STOP; giữ errno lỗi gốc nếu việc dọn bus cũng lỗi. */
 int lcd_i2c_write(int fd, unsigned address, const unsigned char *data, size_t length) {
     if (address > 0x7f || (length && !data)) { errno = EINVAL; return -1; }
     uint64_t bits;
@@ -109,4 +119,5 @@ int lcd_i2c_write(int fd, unsigned address, const unsigned char *data, size_t le
     if (rc < 0) errno = saved;
     return rc;
 }
+/* Đóng line-request fd để kernel trả GPIO về trạng thái không bị chiếm. */
 int lcd_i2c_close(int fd) { return close(fd); }

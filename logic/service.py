@@ -1,3 +1,5 @@
+"""Điều phối lượt xe: SQLite xác nhận dữ liệu trước khi chạy các đầu ra ngoại vi."""
+from config.settings import parking as config, camera as camera_config, peripherals, system
 from concurrent.futures import Future, TimeoutError as CompletionTimeout
 from collections import deque
 import logging
@@ -14,12 +16,13 @@ from ngoai_vi.distance import DistanceSensor
 
 
 class Parking:
-    SERVO_TO_IDLE_SECONDS = 2.0
-    DISTANCE_THRESHOLD_CM = 25.0
-    DISTANCE_MAX_AGE_SECONDS = 2.0
+    SERVO_TO_IDLE_SECONDS = config.SERVO_TO_IDLE_SECONDS
+    DISTANCE_THRESHOLD_CM = config.DISTANCE_THRESHOLD_CM
+    DISTANCE_MAX_AGE_SECONDS = config.DISTANCE_MAX_AGE_SECONDS
 
     def __init__(self, ledger, photo_dir, simulate=False, lcd=None, servo_enabled=False, audio=None,
-                 distance_enabled=False, ocr=None, camera_fps=8, camera_quality=75):
+                 distance_enabled=False, ocr=None, camera_fps=camera_config.FPS, camera_quality=camera_config.JPEG_QUALITY):
+        """Tạo trạng thái và khóa; chưa mở thiết bị cho đến khi start chạy worker."""
         self.ledger, self.photo_dir, self.simulate = ledger, photo_dir, simulate
         self.stop = threading.Event()
         self.lock = threading.Lock()
@@ -37,7 +40,7 @@ class Parking:
                      if servo_enabled and not simulate else None)
         self.state = dict(mode='Mô phỏng' if simulate else 'Phần cứng',
                           nfc='Chờ khởi tạo', camera='Chưa kiểm tra',
-                          servo='Chờ quẹt thẻ hợp lệ · GPIO27' if servo_enabled else 'Tạm tắt',
+                          servo=f'Chờ quẹt thẻ hợp lệ · GPIO{peripherals.SERVO_PIN}' if servo_enabled else 'Tạm tắt',
                           audio='Chờ khởi tạo' if self.audio else 'Tạm tắt',
                           gate_open=None,
                           last_uid='', last_event=None, reset_version=0)
@@ -53,40 +56,45 @@ class Parking:
             self.publish_distance(None, 'Đang kết nối cảm biến')
 
     def publish_distance(self, cm, status):
+        """Cập nhật số đo và LCD; giới hạn nhịp ghi LCD nhưng báo mất tín hiệu ngay."""
         self.update(distance_cm=cm, distance_status=status,
                     distance_updated=time.time() if cm is not None else None)
         if self.lcd is not None:
             now = time.monotonic()
             missing = cm is None
             if (self._lcd_distance_at is None or missing != self._lcd_distance_missing
-                    or now - self._lcd_distance_at >= 1):
+                    or now - self._lcd_distance_at >= config.LCD_DISTANCE_INTERVAL):
                 self.lcd.set_distance(cm, status)
                 self._lcd_distance_at = now
                 self._lcd_distance_missing = missing
 
     def distance_allows_scan(self):
+        """Chỉ chấp nhận khoảng cách hữu hạn, đủ gần và còn trong thời hạn đo."""
         with self.lock:
             cm = self.state.get('distance_cm')
             updated = self.state.get('distance_updated')
         return (type(cm) in (int, float) and math.isfinite(cm)
-                and 2 <= cm < self.DISTANCE_THRESHOLD_CM
+                and peripherals.DISTANCE_MIN_CM <= cm < self.DISTANCE_THRESHOLD_CM
                 and type(updated) in (int, float)
                 and 0 <= time.time() - updated <= self.DISTANCE_MAX_AGE_SECONDS)
 
     def update(self, **values):
+        """Gộp thay đổi trạng thái dưới khóa để các worker không ghi đè lẫn nhau."""
         with self.lock:
             self.state.update(values)
 
     def snapshot(self):
+        """Chụp trạng thái cho web và ẩn số đo cũ mà không sửa dữ liệu trong worker."""
         with self.lock:
             state = dict(self.state)
             state['camera_live']=self.camera.ready and not self.simulate
         if self.distance_enabled and state.get('distance_cm') is not None:
-            if time.time() - state['distance_updated'] > 2:
+            if time.time() - state['distance_updated'] > self.DISTANCE_MAX_AGE_SECONDS:
                 state.update(distance_cm=None, distance_status='Dữ liệu đã cũ')
         return dict(self.ledger.snapshot(), hardware=state, server_time=time.time())
 
     def wait_output(self, completion, timeout, label):
+        """Đợi Future theo từng khoảng ngắn để timeout và tín hiệu dừng có hiệu lực."""
         deadline = time.monotonic() + timeout
         while not self.stop.is_set():
             remaining = deadline - time.monotonic()
@@ -94,7 +102,7 @@ class Parking:
                 completion.cancel()
                 raise TimeoutError(label + ' completion timed out')
             try:
-                completion.result(timeout=min(.1, remaining))
+                completion.result(timeout=min(system.WORKER_POLL_SECONDS, remaining))
                 return
             except CompletionTimeout:
                 if completion.done():
@@ -104,16 +112,18 @@ class Parking:
         raise RuntimeError(label + ' interrupted by shutdown')
 
     def wait_delay(self, seconds, label):
+        """Đợi khoảng giữ LCD, đồng thời cho phép dừng chương trình ngay."""
         if self.stop.wait(seconds):
             raise RuntimeError(label + ' interrupted by shutdown')
 
     def scan(self, uid, simulated=False, plate=None):
+        """Xử lý trọn lượt dưới scan_lock: chụp/OCR, commit SQLite, LCD, loa, servo."""
         uid = normalize_uid(uid)
         with self.scan_lock:
             self.update(last_uid=uid, last_ocr=None)
             if self.distance_enabled and not simulated and not self.distance_allows_scan():
                 result = dict(ok=False, reason='distance_required', uid=uid, time=time.time(),
-                              message='Đưa xe đến gần cảm biến dưới 25 cm, rút thẻ rồi quẹt lại.')
+                              message=f'Đưa xe đến gần cảm biến dưới {self.DISTANCE_THRESHOLD_CM:g} cm, rút thẻ rồi quẹt lại.')
                 self.update(last_event=result)
                 return result
             photo, ocr, warnings = None, None, []
@@ -127,6 +137,7 @@ class Parking:
                     except Exception as exc:
                         self.update(camera=str(exc))
                         warnings.append('Camera: '+str(exc))
+                    # Chốt giờ sau chụp nhưng trước OCR để độ trễ OCR không tăng phí.
                     scan_time = time.time()
                     if automatic:
                         try:
@@ -142,6 +153,7 @@ class Parking:
                         if ocr.get('status') != 'ok':
                             warnings.append('OCR chưa xác nhận biển số; lượt xe xử lý theo thẻ.')
                 else:
+                    # Chốt giờ sau chụp nhưng trước OCR để độ trễ OCR không tăng phí.
                     scan_time = time.time()
                 if self.stop.is_set():
                     raise ValueError('Ứng dụng đang dừng; chưa ghi lượt xe.')
@@ -177,23 +189,25 @@ class Parking:
             # Capacity/shutdown errors never announce a transaction or operate the gate.
             if not result.get('ok'):
                 return result
+            # Future riêng giữ LCD qua toàn bộ chuỗi loa/servo, không chỉ lần ghi đầu tiên.
             lcd_release = (Future() if self.lcd is not None and result.get('ok')
                            and not (simulated or self.simulate)
                            and (self.audio is not None or self.gate is not None) else None)
             try:
+                # Dữ liệu đã commit; lỗi đầu ra chỉ thêm cảnh báo và chặn bước mở cửa.
                 outputs_ok = True
                 if self.lcd is not None:
                     try:
                         shown = (self.lcd.submit(result, hold_until=lcd_release)
                                  if lcd_release is not None else self.lcd.submit(result))
-                        self.wait_output(shown, 10, 'LCD')
+                        self.wait_output(shown, config.LCD_COMPLETION_TIMEOUT, 'LCD')
                     except Exception as exc:
                         outputs_ok = False
                         logging.exception('LCD sequence failed; parking transaction remains saved')
                         result['warning'] = '; '.join(filter(None, (result.get('warning'), 'LCD: '+str(exc))))
                 if outputs_ok and self.audio is not None and not simulated:
                     try:
-                        self.wait_output(self.audio.submit(result), 90, 'Audio')
+                        self.wait_output(self.audio.submit(result), config.AUDIO_COMPLETION_TIMEOUT, 'Audio')
                     except Exception as exc:
                         outputs_ok = False
                         logging.exception('Audio sequence failed; parking transaction remains saved')
@@ -205,7 +219,7 @@ class Parking:
                         try:
                             completion = self.gate.submit()
                             result['gate_queued'] = True
-                            self.wait_output(completion, 10, 'Servo')
+                            self.wait_output(completion, config.GATE_COMPLETION_TIMEOUT, 'Servo')
                             result['gate_command_ok'] = True
                         except Exception as exc:
                             result['gate_command_ok'] = False
@@ -222,6 +236,7 @@ class Parking:
                     lcd_release.set_result(None)
 
     def read_plate(self, image):
+        """Đánh dấu OCR bận và luôn trả về trạng thái rảnh, kể cả khi OCR lỗi."""
         self.update(ocr_busy=True, ocr_status='Đang đọc biển số…')
         try:
             return self.ocr.recognize(image, self.stop)
@@ -229,6 +244,7 @@ class Parking:
             self.update(ocr_busy=False)
 
     def set_ocr_mode(self, mode):
+        """Chỉ cho chế độ scan; không đổi trạng thái khi lượt xe/OCR khác đang chạy."""
         if self.ocr is None:
             raise ValueError('Chạy ứng dụng với --ocr để bật đọc biển số')
         if not self.scan_lock.acquire(blocking=False):
@@ -249,7 +265,7 @@ class Parking:
             raise BlockingIOError('Đang xử lý lượt xe hoặc OCR; vui lòng chờ')
         try:
             try:
-                _, frame = self.camera.frame(timeout=3)
+                _, frame = self.camera.frame(timeout=system.STREAM_FRAME_TIMEOUT)
                 result = self.read_plate(frame)
             except RuntimeError as exc:
                 result = dict(status='error', plate=None, raw='', confidence=None,
@@ -261,6 +277,7 @@ class Parking:
             self.scan_lock.release()
 
     def register_card(self, uid, plate, owner=''):
+        """Chặn đăng ký chen ngang quá trình ghi lượt hoặc reset dữ liệu."""
         if not self.scan_lock.acquire(blocking=False):
             raise BlockingIOError('Đang xử lý lượt xe hoặc dữ liệu; vui lòng chờ.')
         try:
@@ -269,6 +286,7 @@ class Parking:
             self.scan_lock.release()
 
     def update_settings(self, data):
+        """Không thay biểu phí và sức chứa giữa lúc một lượt xe đang được xử lý."""
         if not self.scan_lock.acquire(blocking=False):
             raise BlockingIOError('Đang xử lý lượt xe hoặc dữ liệu; vui lòng chờ.')
         try:
@@ -277,6 +295,7 @@ class Parking:
             self.scan_lock.release()
 
     def reset_all(self):
+        """Reset SQLite trước, rồi xóa ảnh hợp lệ và cache; giữ tài khoản đăng nhập."""
         if not self.scan_lock.acquire(blocking=False):
             raise BlockingIOError('Đang xử lý lượt xe hoặc OCR; chưa thể reset.')
         try:
@@ -310,6 +329,7 @@ class Parking:
             self.scan_lock.release()
 
     def clear_history(self):
+        """Xóa lượt đã ra và ảnh không còn tham chiếu; giữ thẻ và xe đang đỗ."""
         with self.scan_lock:
             deleted, photos = self.ledger.clear_history()
             failed = 0
@@ -328,12 +348,14 @@ class Parking:
                         warning=f'Có {failed} ảnh chưa xóa được.' if failed else '')
 
     def close(self):
+        """Báo dừng rồi chờ scan_lock trước khi giải phóng worker barrier."""
         self.stop.set()
         with self.scan_lock:
             if self.gate is not None:
                 self.gate.close()
 
     def start(self):
+        """Mỗi loại thiết bị chỉ có một worker; mô phỏng không mở bất kỳ GPIO nào."""
         if self.simulate:
             return
         if self.gate is not None:
@@ -351,11 +373,12 @@ class Parking:
             self.threads.append(t)
 
     def distance_loop(self):
+        """Lọc trung vị số đo; xóa mẫu cũ khi ECHO lỗi và thử nối lại sau sự cố."""
         while not self.stop.is_set():
             device = None
             try:
                 device = DistanceSensor()
-                samples = deque(maxlen=5)
+                samples = deque(maxlen=peripherals.DISTANCE_SAMPLE_COUNT)
                 while not self.stop.is_set():
                     try:
                         cm = device.read(self.stop)
@@ -366,7 +389,7 @@ class Parking:
                         samples.append(cm)
                         self.publish_distance(round(statistics.median(samples), 1),
                                               'Đang đo · HC-SR04')
-                    self.stop.wait(.25)
+                    self.stop.wait(peripherals.DISTANCE_SAMPLE_INTERVAL)
             except Exception as exc:
                 if not self.stop.is_set():
                     logging.exception('Distance sensor')
@@ -377,12 +400,14 @@ class Parking:
                         device.close()
                     except Exception:
                         logging.exception('Release distance sensor')
-            self.stop.wait(5)
+            self.stop.wait(system.DEVICE_RETRY_SECONDS)
 
     def camera_loop(self):
+        """Dùng một luồng camera cho cả web trực tiếp và chụp ảnh quẹt thẻ."""
         self.camera.run(self.stop,self.update)
 
     def nfc_loop(self):
+        """Đọc UID qua chốt chống quẹt lặp; luôn đóng đầu đọc trước khi nối lại."""
         while not self.stop.is_set():
             device=None
             try:
@@ -393,11 +418,11 @@ class Parking:
                     uid=latch.update(device.read())
                     if uid:
                         self.scan(uid)
-                    self.stop.wait(.05)
+                    self.stop.wait(peripherals.NFC_POLL_SECONDS)
             except Exception as exc:
                 logging.exception('NFC reader')
                 self.update(nfc=str(exc))
             finally:
                 if device:
                     device.close()
-            self.stop.wait(5)
+            self.stop.wait(system.DEVICE_RETRY_SECONDS)

@@ -3,6 +3,7 @@
 Tesseract/Leptonica handles thresholding internally. Pillow is loaded only
 when an ROI is requested; a full-frame JPEG can go straight to Tesseract.
 """
+from config.settings import ocr as config
 import argparse
 import csv
 import io
@@ -18,6 +19,7 @@ import time
 
 
 def plate_key(value):
+    """Bỏ dấu phân cách để so sánh biển số; không thay ký tự OCR bị nhầm."""
     return re.sub(r'[^A-Z0-9]', '', str(value).upper())
 
 
@@ -47,6 +49,7 @@ def normalize_plate(value):
 
 
 def parse_roi(value):
+    """Kiểm tra vùng cắt chuẩn hóa không vượt ngoài ảnh và không có NaN/Inf."""
     try:
         roi = tuple(float(v) for v in value.split(','))
         if len(roi) != 4 or not all(math.isfinite(v) for v in roi):
@@ -60,33 +63,36 @@ def parse_roi(value):
 
 
 class PlateOCR:
-    def __init__(self, roi=(0, 0, 1, 1), psm=7, timeout=8, min_confidence=40):
+    def __init__(self, roi=config.ROI, psm=config.PSM, timeout=config.TIMEOUT, min_confidence=config.MIN_CONFIDENCE):
+        """Kiểm tra tham số OCR trước khi tạo tiến trình hoặc đọc ảnh."""
         self.roi = parse_roi(','.join(map(str, roi)))
-        if psm not in (6, 7, 8, 11, 13):
-            raise ValueError('PSM phải là 6, 7, 8, 11 hoặc 13')
-        if not math.isfinite(timeout) or not 1 <= timeout <= 20:
-            raise ValueError('OCR timeout phải từ 1 đến 20 giây')
+        if psm not in config.PSM_CHOICES:
+            raise ValueError(f'PSM phải thuộc {config.PSM_CHOICES}')
+        if not math.isfinite(timeout) or not config.TIMEOUT_RANGE[0] <= timeout <= config.TIMEOUT_RANGE[1]:
+            raise ValueError(f'OCR timeout phải từ {config.TIMEOUT_RANGE[0]} đến {config.TIMEOUT_RANGE[1]} giây')
         if not math.isfinite(min_confidence) or not 0 <= min_confidence <= 100:
             raise ValueError('Độ tin cậy OCR phải từ 0 đến 100')
         self.psm, self.timeout, self.min_confidence = psm, timeout, min_confidence
 
     def config(self):
+        """Xuất tham số OCR thực tế cho overlay vùng nhận diện trên web."""
         return dict(roi=list(self.roi), psm=self.psm, timeout=self.timeout,
                     min_confidence=self.min_confidence)
 
     def recognize(self, image, stop=None):
+        """Cắt ROI nếu cần, chạy một Tesseract có timeout và trả trạng thái có cấu trúc."""
         start = time.monotonic()
         result = dict(status='error', plate=None, raw='', confidence=None, seconds=0,
                       message='', match=None)
         try:
             if stop is not None and stop.is_set():
                 raise RuntimeError('OCR đã dừng')
-            command = shutil.which('tesseract')
+            command = shutil.which(config.COMMAND)
             if not command:
                 raise RuntimeError('Chưa cài tesseract-ocr và tesseract-ocr-eng')
             jpeg = image if isinstance(image, bytes) else Path(image).read_bytes()
-            if not jpeg or len(jpeg) > 8 * 1024 * 1024:
-                raise ValueError('Ảnh OCR trống hoặc vượt 8 MB')
+            if not jpeg or len(jpeg) > config.MAX_IMAGE_BYTES:
+                raise ValueError(f'Ảnh OCR trống hoặc vượt {config.MAX_IMAGE_BYTES} byte')
             payload = jpeg
             if self.roi != (0, 0, 1, 1):
                 try:
@@ -94,22 +100,22 @@ class PlateOCR:
                 except ImportError:
                     raise RuntimeError('Cắt ROI cần Pillow; cài Pillow hoặc dùng --ocr-roi 0,0,1,1') from None
                 with Image.open(io.BytesIO(jpeg)) as image:
-                    if image.width * image.height > 4_000_000:
-                        raise ValueError('Ảnh vượt 4 megapixel; dùng camera 1280x720')
+                    if image.width * image.height > config.MAX_IMAGE_PIXELS:
+                        raise ValueError(f'Ảnh vượt {config.MAX_IMAGE_PIXELS} pixel; giảm độ phân giải camera')
                     x, y, w, h = self.roi
                     box = (int(x*image.width), int(y*image.height),
                            int((x+w)*image.width), int((y+h)*image.height))
                     if box[2] <= box[0] or box[3] <= box[1]:
                         raise ValueError('Vùng OCR quá nhỏ')
                     crop = image.crop(box).convert('L')
-                    crop.thumbnail((1280, 720))
-                    crop = ImageOps.expand(crop, border=12, fill=255)
+                    crop.thumbnail(config.CROP_MAX_SIZE)
+                    crop = ImageOps.expand(crop, border=config.CROP_BORDER_PIXELS, fill=255)
                     output = io.BytesIO()
                     crop.save(output, format='PPM')
                     payload = output.getvalue()
-            args = [command, 'stdin', 'stdout', '-l', 'eng', '--oem', '1',
+            args = [command, 'stdin', 'stdout', '-l', config.LANGUAGE, '--oem', config.ENGINE_MODE,
                     '--psm', str(self.psm), '-c',
-                    'tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.',
+                    'tessedit_char_whitelist='+config.CHAR_WHITELIST,
                     '-c', 'load_system_dawg=0', '-c', 'load_freq_dawg=0', 'tsv']
             # One short-lived process per request. Kill/reap it on timeout or shutdown.
             # A seekable temporary stdin avoids incomplete large pipe writes when
@@ -119,7 +125,7 @@ class PlateOCR:
                 source.seek(0)
                 with subprocess.Popen(args, stdin=source, stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE,
-                                      env={**os.environ, 'OMP_THREAD_LIMIT': '1', 'OMP_NUM_THREADS': '1'}) as proc:
+                                      env={**os.environ, 'OMP_THREAD_LIMIT': str(config.THREADS), 'OMP_NUM_THREADS': str(config.THREADS)}) as proc:
                     try:
                         while True:
                             if stop is not None and stop.is_set():
@@ -128,7 +134,7 @@ class PlateOCR:
                             if remaining <= 0:
                                 raise TimeoutError('OCR quá thời gian; đặt giấy rõ hơn rồi thử lại')
                             try:
-                                stdout, stderr = proc.communicate(timeout=min(.2, remaining))
+                                stdout, stderr = proc.communicate(timeout=min(config.POLL_SECONDS, remaining))
                                 break
                             except subprocess.TimeoutExpired:
                                 continue
@@ -140,7 +146,8 @@ class PlateOCR:
                         raise RuntimeError('Tesseract: ' + stderr.decode(errors='replace')[-300:])
             rows = list(csv.DictReader(io.StringIO(stdout.decode(errors='replace')), delimiter='\t'))
             words = [r for r in rows if r.get('level') == '5' and r.get('text', '').strip()]
-            result['raw'] = ' '.join(r['text'].strip() for r in words)[:120]
+            result['raw'] = ' '.join(r['text'].strip() for r in words)[:config.RAW_TEXT_MAX_LENGTH]
+            # Trọng số theo số ký tự: từ dài ảnh hưởng điểm nhiều hơn nhiễu một ký tự.
             confidences = [(max(0, float(r['conf'])), len(plate_key(r['text']))) for r in words]
             count = sum(n for _, n in confidences)
             result['confidence'] = round(sum(c*n for c, n in confidences)/count, 1) if count else 0
@@ -160,11 +167,12 @@ class PlateOCR:
 
 
 def main():
+    """Chạy OCR trên một ảnh có sẵn để chẩn đoán, không ghi lượt hoặc mở camera."""
     parser = argparse.ArgumentParser(description='Thử OCR offline trên ảnh có sẵn, không mở camera hoặc tạo lượt xe')
     parser.add_argument('image', type=Path)
-    parser.add_argument('--roi', type=parse_roi, default=(0, 0, 1, 1))
-    parser.add_argument('--psm', type=int, default=7)
-    parser.add_argument('--timeout', type=float, default=8)
+    parser.add_argument('--roi', type=parse_roi, default=config.ROI)
+    parser.add_argument('--psm', type=int, default=config.PSM)
+    parser.add_argument('--timeout', type=float, default=config.TIMEOUT)
     args = parser.parse_args()
     engine = PlateOCR(args.roi, args.psm, args.timeout)
     result = engine.recognize(args.image)

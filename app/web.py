@@ -1,17 +1,20 @@
 """Authenticated HTTP routes and camera streaming."""
+from config.settings import paths, system
+from config.settings import public_config
 import base64
 import hmac
 import json
 import logging
 from http.server import BaseHTTPRequestHandler
-from pathlib import Path
 from urllib.parse import urlsplit
 
-STATIC_DIR = Path(__file__).resolve().parent / 'static'
+STATIC_DIR = paths.STATIC_DIR
 
 def make_handler(parking, password):
+    """Gắn handler HTTP với đúng phiên Parking và mật khẩu của lần chạy này."""
     class Handler(BaseHTTPRequestHandler):
         def respond(self, code, payload, content_type='application/json; charset=utf-8'):
+            """Mã hóa JSON UTF-8 và đặt header chống cache, nhúng trang và đoán MIME."""
             body = json.dumps(payload, ensure_ascii=False).encode() if isinstance(payload,dict) else payload
             self.send_response(code)
             self.send_header('Content-Type',content_type)
@@ -24,7 +27,8 @@ def make_handler(parking, password):
             self.wfile.write(body)
 
         def authenticated(self):
-            expected='Basic '+base64.b64encode(('admin:'+password).encode()).decode()
+            """Kiểm tra Basic Auth bằng so sánh hằng thời gian trước mọi tuyến HTTP."""
+            expected='Basic '+base64.b64encode((system.ADMIN_USERNAME+':'+password).encode()).decode()
             if not hmac.compare_digest(self.headers.get('Authorization',''),expected):
                 self.send_response(401)
                 self.send_header('WWW-Authenticate','Basic realm="Smart Parking", charset="UTF-8"')
@@ -34,9 +38,13 @@ def make_handler(parking, password):
             return True
 
         def do_GET(self):
+            """Chỉ phục vụ tuyến cho phép; ảnh phải có tên UUID do ứng dụng tạo."""
             if not self.authenticated():
                 return
             path=urlsplit(self.path).path
+            if path=='/config.js':
+                body = 'const PARKING_UI = Object.freeze(' + json.dumps(public_config(), ensure_ascii=False) + ');'
+                return self.respond(200, body.encode(), 'text/javascript; charset=utf-8')
             if path=='/api/status':
                 return self.respond(200,parking.snapshot())
             if path=='/camera/stream':
@@ -57,10 +65,11 @@ def make_handler(parking, password):
             return self.respond(404,{'error':'Không tìm thấy'})
 
         def camera_stream(self):
+            """Gửi MJPEG từ camera dùng chung; ngắt khi client đóng hoặc frame bị cũ."""
             if parking.simulate:
                 return self.respond(503,{'error':'Chế độ mô phỏng không có camera thật'})
             try:
-                sequence,frame=parking.camera.frame(timeout=3)
+                sequence,frame=parking.camera.frame(timeout=system.STREAM_FRAME_TIMEOUT)
             except RuntimeError as exc:
                 return self.respond(503,{'error':str(exc)})
             self.send_response(200)
@@ -68,17 +77,18 @@ def make_handler(parking, password):
             self.send_header('Cache-Control','no-store')
             self.send_header('X-Content-Type-Options','nosniff')
             self.end_headers()
-            self.connection.settimeout(10)
+            self.connection.settimeout(system.STREAM_SOCKET_TIMEOUT)
             try:
                 while not parking.stop.is_set():
                     self.wfile.write(b'--parkingframe\r\nContent-Type: image/jpeg\r\nContent-Length: '+str(len(frame)).encode()+b'\r\n\r\n'+frame+b'\r\n')
                     self.wfile.flush()
-                    sequence,frame=parking.camera.frame(after=sequence,timeout=3)
+                    sequence,frame=parking.camera.frame(after=sequence,timeout=system.STREAM_FRAME_TIMEOUT)
             except (OSError,RuntimeError):
                 pass
             self.close_connection=True
 
         def do_POST(self):
+            """Kiểm tra JSON, Origin và kích thước trước khi chuyển lệnh sang nghiệp vụ."""
             if not self.authenticated():
                 return
             # JSON-only mutations and same-origin checks prevent cross-site form writes.
@@ -89,7 +99,7 @@ def make_handler(parking, password):
                 return self.respond(403,{'error':'Origin không hợp lệ'})
             try:
                 length=int(self.headers.get('Content-Length','0'))
-                if not 0<length<=8192:
+                if not 0<length<=system.MAX_REQUEST_BYTES:
                     raise ValueError('Nội dung quá dài hoặc trống')
                 data=json.loads(self.rfile.read(length))
                 if not isinstance(data,dict):
@@ -125,6 +135,7 @@ def make_handler(parking, password):
                 return self.respond(500,{'error':'Lỗi hệ thống. Xem nhật ký máy chủ.'})
 
         def log_message(self, fmt, *args):
+            """Đưa log HTTP vào cùng nhật ký với các worker ngoại vi."""
             logging.info('%s '+fmt,self.address_string(),*args)
 
     return Handler
