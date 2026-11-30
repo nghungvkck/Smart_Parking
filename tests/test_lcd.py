@@ -5,9 +5,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from core import Ledger
-from lcd import ParkingLCD, LCD16x4, ascii_text, event_lines, frame
-from service import Parking
+from logic.core import Ledger
+from ngoai_vi.lcd import ParkingLCD, LCD16x4, ascii_text, event_lines, frame
+from logic.service import Parking
 
 
 class LCDTests(unittest.TestCase):
@@ -159,7 +159,7 @@ class LCDTests(unittest.TestCase):
                 stop.set()
         display.show.side_effect = show
         lcd = ParkingLCD(factory=lambda: display)
-        with patch('lcd.time.monotonic', side_effect=lambda: now[0]):
+        with patch('ngoai_vi.lcd.time.monotonic', side_effect=lambda: now[0]):
             lcd.submit(dict(ok=True, action='entry', owner='Nguyen Van Ten Rat Dai', plate='TEST'))
             lcd.run(stop)
         self.assertEqual([lines[0].strip() for lines in shown],
@@ -188,7 +188,7 @@ class HeldLCDTests(unittest.TestCase):
         display.show.side_effect = show
         lcd = ParkingLCD(factory=lambda: display)
         clock = SimpleNamespace(monotonic=lambda: now[0])
-        with patch('lcd.time', clock):
+        with patch('ngoai_vi.lcd.time', clock):
             shown_done = lcd.submit(dict(ok=True, action='entry', owner='An', plate='TEST'),
                                     hold_until=release)
             lcd.run(stop)
@@ -201,11 +201,11 @@ class HeldLCDTests(unittest.TestCase):
 
 class NativeI2CTests(unittest.TestCase):
     def test_native_transfer_and_idempotent_close(self):
-        from lcd_bus import NativeI2C
+        from ngoai_vi.lcd_bus import NativeI2C
         lib = Mock()
         lib.lcd_i2c_open.return_value = 9
         lib.lcd_i2c_write.return_value = 0
-        with patch('lcd_bus.ctypes.CDLL', return_value=lib):
+        with patch('ngoai_vi.lcd_bus.ctypes.CDLL', return_value=lib):
             bus = NativeI2C()
         self.assertTrue(bus.try_lock())
         self.assertFalse(bus.try_lock())
@@ -221,31 +221,31 @@ class NativeI2CTests(unittest.TestCase):
             bus.writeto(0x27, b'x')
 
     def test_claim_failure_is_reported(self):
-        from lcd_bus import NativeI2C
+        from ngoai_vi.lcd_bus import NativeI2C
         import errno
         lib = Mock()
         lib.lcd_i2c_open.return_value = -1
-        with patch('lcd_bus.ctypes.CDLL', return_value=lib), patch('lcd_bus.ctypes.get_errno', return_value=errno.EBUSY):
+        with patch('ngoai_vi.lcd_bus.ctypes.CDLL', return_value=lib), patch('ngoai_vi.lcd_bus.ctypes.get_errno', return_value=errno.EBUSY):
             with self.assertRaises(OSError) as caught:
                 NativeI2C()
         self.assertEqual(caught.exception.errno, errno.EBUSY)
 
     def test_scan_accepts_ack_and_propagates_stuck_bus(self):
-        from lcd_bus import NativeI2C
+        from ngoai_vi.lcd_bus import NativeI2C
         import errno
         lib = Mock()
         lib.lcd_i2c_open.return_value = 9
-        with patch('lcd_bus.ctypes.CDLL', return_value=lib):
+        with patch('ngoai_vi.lcd_bus.ctypes.CDLL', return_value=lib):
             bus = NativeI2C()
         try:
             def transfer(handle, address, payload, size):
                 return 0 if address == 0x27 else -1
             lib.lcd_i2c_write.side_effect = transfer
-            with patch('lcd_bus.ctypes.get_errno', return_value=errno.ENXIO):
+            with patch('ngoai_vi.lcd_bus.ctypes.get_errno', return_value=errno.ENXIO):
                 self.assertEqual(bus.scan(), [0x27])
             lib.lcd_i2c_write.side_effect = None
             lib.lcd_i2c_write.return_value = -1
-            with patch('lcd_bus.ctypes.get_errno', return_value=errno.ETIMEDOUT):
+            with patch('ngoai_vi.lcd_bus.ctypes.get_errno', return_value=errno.ETIMEDOUT):
                 with self.assertRaises(OSError) as caught:
                     bus.scan()
             self.assertEqual(caught.exception.errno, errno.ETIMEDOUT)

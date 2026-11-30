@@ -1,4 +1,4 @@
-from test_helpers import enable_ocr
+from tests.test_helpers import enable_ocr
 from concurrent.futures import Future
 from pathlib import Path
 import sys
@@ -9,10 +9,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from core import Ledger
-from distance import DistanceSensor
-from lcd import ParkingLCD, LCD16x4, frame
-from service import Parking
+from logic.core import Ledger
+from ngoai_vi.distance import DistanceSensor
+from ngoai_vi.lcd import ParkingLCD, LCD16x4, frame
+from logic.service import Parking
 
 
 class DistanceDriverTests(unittest.TestCase):
@@ -118,7 +118,7 @@ class DistanceServiceTests(unittest.TestCase):
                 raise value
             return value
         device.read.side_effect = read
-        with patch('service.DistanceSensor', return_value=device), \
+        with patch('logic.service.DistanceSensor', return_value=device), \
              patch.object(self.parking.stop, 'wait', return_value=False), \
              patch.object(self.parking, 'publish_distance', wraps=self.parking.publish_distance) as publish:
             self.parking.distance_loop()
@@ -130,13 +130,13 @@ class DistanceServiceTests(unittest.TestCase):
     def test_stale_snapshot_hides_old_distance(self):
         self.parking.publish_distance(30, 'Đang đo')
         updated = self.parking.state['distance_updated']
-        with patch('service.time.time', return_value=updated+3):
+        with patch('logic.service.time.time', return_value=updated+3):
             hardware = self.parking.snapshot()['hardware']
         self.assertIsNone(hardware['distance_cm'])
         self.assertEqual(hardware['distance_status'], 'Dữ liệu đã cũ')
 
     def test_lcd_updates_are_limited_but_lost_signal_is_immediate(self):
-        with patch('service.time.monotonic', return_value=100):
+        with patch('logic.service.time.monotonic', return_value=100):
             self.parking.publish_distance(10, 'Đang đo')
             self.lcd.set_distance.reset_mock()
             self.parking.publish_distance(11, 'Đang đo')
@@ -147,7 +147,7 @@ class DistanceServiceTests(unittest.TestCase):
     def test_simulation_never_initializes_sensor(self):
         parking = Parking(self.ledger, self.root, simulate=True, distance_enabled=True)
         self.addCleanup(parking.close)
-        with patch('service.DistanceSensor') as factory:
+        with patch('logic.service.DistanceSensor') as factory:
             parking.start()
         factory.assert_not_called()
         self.assertNotIn('distance_cm', parking.snapshot()['hardware'])
@@ -160,7 +160,7 @@ class DistanceThresholdTests(unittest.TestCase):
         self.root = Path(folder.name)
         self.ledger = Ledger(self.root/'db')
         self.ledger.register('04AABBCC', '59A1-12345', 'Test Owner')
-        factory = patch('service.GateController').start()
+        factory = patch('logic.service.GateController').start()
         self.addCleanup(patch.stopall)
         self.lcd, self.audio = Mock(), Mock()
         for target in (self.lcd, self.audio, factory.return_value):
@@ -259,7 +259,7 @@ class DistanceLCDTests(unittest.TestCase):
             else:
                 stop.set()
         display.show.side_effect = show
-        with patch('lcd.time', SimpleNamespace(monotonic=lambda: now[0])):
+        with patch('ngoai_vi.lcd.time', SimpleNamespace(monotonic=lambda: now[0])):
             lcd.submit(dict(ok=True, action='entry', owner='An', plate='TEST'), hold_until=release)
             lcd.run(stop)
         self.assertEqual(shown[0], shown[1])

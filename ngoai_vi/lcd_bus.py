@@ -7,7 +7,7 @@ import threading
 
 class NativeI2C:
     def __init__(self):
-        library = Path(__file__).resolve().parent/'hardware'/'parking-lcd-i2c.so'
+        library = Path(__file__).resolve().parent/'native'/'parking-lcd-i2c.so'
         self.lib = ctypes.CDLL(str(library), use_errno=True)
         self.lib.lcd_i2c_open.argtypes = []
         self.lib.lcd_i2c_open.restype = ctypes.c_int

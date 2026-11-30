@@ -10,9 +10,9 @@ from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from app import make_handler
-from core import Ledger
-from service import Parking
+from app.web import make_handler
+from logic.core import Ledger
+from logic.service import Parking
 
 
 class ResetTests(unittest.TestCase):

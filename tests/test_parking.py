@@ -1,4 +1,4 @@
-from test_helpers import enable_ocr
+from tests.test_helpers import enable_ocr
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -14,10 +14,10 @@ from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from app import make_handler
-from core import Ledger, normalize_uid
-from hardware import CardLatch, Camera, JPEGFrames
-from service import Parking
+from app.web import make_handler
+from logic.core import Ledger, normalize_uid
+from ngoai_vi.hardware import CardLatch, Camera, JPEGFrames
+from logic.service import Parking
 
 
 class ParkingTests(unittest.TestCase):
@@ -125,7 +125,7 @@ class ParkingTests(unittest.TestCase):
         latch.update(None,13);latch.update(None,14.1)
         self.assertEqual(latch.update('A',14.2),'A')
 
-    @patch('service.GateController')
+    @patch('logic.service.GateController')
     def test_real_scan_does_not_require_distance_sensor(self, gate):
         parking=Parking(self.ledger,self.root,servo_enabled=True)
         enable_ocr(parking)
@@ -159,7 +159,7 @@ class ParkingTests(unittest.TestCase):
         self.assertEqual(parser.feed(b'\xd9\xff\xd8two\xff\xd9'),
                          [b'\xff\xd8one\xff\xd9',b'\xff\xd8two\xff\xd9'])
 
-    @patch('service.GateServo')
+    @patch('logic.service.GateServo')
     def test_live_camera_and_parking_share_frame_and_reject_stale_frame(self, servo):
         camera=Camera(self.root)
         jpeg=b'\xff\xd8test-image\xff\xd9'
@@ -247,7 +247,7 @@ class ParkingTests(unittest.TestCase):
     def test_application_startup_and_shutdown(self):
         log_path=self.root/'startup.log'
         with log_path.open('wb') as log:
-            proc=subprocess.Popen([sys.executable,str(Path(__file__).with_name('app.py')),
+            proc=subprocess.Popen([sys.executable,str(Path(__file__).resolve().parents[1] / 'app.py'),
                 '--simulate','--host','127.0.0.1','--port','0','--data',str(self.root/'runtime')],
                 stdout=log,stderr=subprocess.STDOUT)
             try:

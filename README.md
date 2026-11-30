@@ -60,3 +60,38 @@ python app.py --lcd --servo --distance --ocr \
 Mở web tại `http://<IP-của-Pi>:8080`, đăng nhập tài khoản **admin** bằng mật khẩu đã thiết lập. Xem IP bằng `hostname -I`. Dừng chương trình chạy trực tiếp bằng **Ctrl+C**.
 
 Camera dùng chung cho xem trực tiếp và chụp ảnh, độ phân giải **1280×720**, **5 FPS**, JPEG **85**. Chương trình chưa tự chạy sau khi khởi động lại Pi.
+
+## 4. Cấu trúc mã nguồn
+
+```text
+app.py                 Điểm chạy giữ tương thích lệnh cũ
+app/
+  runtime.py           Tham số dòng lệnh, khởi tạo và dừng ứng dụng
+  web.py               HTTP API, đăng nhập và luồng camera
+  static/              HTML, CSS, JavaScript, SVG giao diện
+logic/
+  core.py              SQLite, thẻ, lượt xe và tính phí
+  service.py           Điều phối luồng xe vào/ra
+  plate_ocr.py         Nhận diện biển số offline
+ngoai_vi/
+  hardware.py          Camera dùng chung, đầu đọc NFC và servo
+  rc522.py             Driver RC522
+  distance.py          Cảm biến HC-SR04
+  lcd.py, lcd_bus.py    LCD và giao tiếp I2C
+  audio.py, gate.py     Loa và điều khiển barrier
+  native/              Thư viện I2C C và overlay âm thanh
+tests/                 Kiểm tra hồi quy bằng dữ liệu tạm, giả lập phần cứng
+data/                  Dữ liệu thật, tài khoản và ảnh; không đưa vào Git
+```
+
+Lệnh chạy ở mục 3 vẫn dùng được; cũng có thể dùng `python -m app` với cùng tham số.
+Đường dẫn mặc định `data/` luôn tính từ gốc dự án, không phụ thuộc thư mục chạy lệnh.
+
+Kiểm tra khi sửa mã (không mở phần cứng hoặc sửa dữ liệu thật):
+
+```bash
+python -m unittest discover -s tests -v
+node tests/test_ui_ocr.js
+cc -Wall -Wextra tests/native/test-parking-lcd-i2c.c -o /tmp/parking-lcd-test
+/tmp/parking-lcd-test
+```

@@ -1,4 +1,4 @@
-from test_helpers import enable_ocr
+from tests.test_helpers import enable_ocr
 from concurrent.futures import Future
 from pathlib import Path
 import tempfile
@@ -6,10 +6,10 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from core import Ledger
-from service import Parking
-from lcd import ParkingLCD
-from audio import ParkingAudio
+from logic.core import Ledger
+from logic.service import Parking
+from ngoai_vi.lcd import ParkingLCD
+from ngoai_vi.audio import ParkingAudio
 
 
 class OutputSequenceTests(unittest.TestCase):
@@ -19,7 +19,7 @@ class OutputSequenceTests(unittest.TestCase):
         root = Path(folder.name)
         self.ledger = Ledger(root/'db')
         self.ledger.register('04AABBCC', 'TEST')
-        self.factory = patch('service.GateController').start()
+        self.factory = patch('logic.service.GateController').start()
         self.addCleanup(patch.stopall)
         self.lcd, self.audio = Mock(), Mock()
         self.parking = Parking(self.ledger, root, lcd=self.lcd, audio=self.audio, servo_enabled=True)

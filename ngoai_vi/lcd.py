@@ -46,7 +46,7 @@ def frame(lines, offset=0):
 class LCD16x4:
     def __init__(self, address=None):
         # Lazy imports: disabled LCD and simulation never access these GPIOs.
-        from lcd_bus import NativeI2C
+        from ngoai_vi.lcd_bus import NativeI2C
         self.bus = NativeI2C()
         self.locked = False
         try:

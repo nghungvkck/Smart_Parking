@@ -34,7 +34,7 @@ class CardLatch:
 class NFC:
     """RC522 UID reader on the existing software-SPI wiring."""
     def __init__(self):
-        from rc522 import RC522
+        from ngoai_vi.rc522 import RC522
         self.device = RC522()
         self.version = self.device.version
 

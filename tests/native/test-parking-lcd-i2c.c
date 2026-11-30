@@ -5,7 +5,7 @@
 #include <linux/gpio.h>
 static int simulated_ioctl(int fd, unsigned long request, ...);
 #define ioctl simulated_ioctl
-#include "parking-lcd-i2c.c"
+#include "../../ngoai_vi/native/parking-lcd-i2c.c"
 #undef ioctl
 
 static unsigned state = SDA | SCL, starts, stops, bit_count, byte_count, value;

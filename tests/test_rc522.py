@@ -2,7 +2,7 @@ import unittest
 import sys
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from rc522 import RC522, crc_a
+from ngoai_vi.rc522 import RC522, crc_a
 
 
 class WiringTests(unittest.TestCase):
@@ -23,7 +23,7 @@ class WiringTests(unittest.TestCase):
                    'adafruit_bus_device': SimpleNamespace(),
                    'adafruit_bus_device.spi_device': bus_device}
         with patch.dict(sys.modules, modules), patch.object(RC522, '_read_reg', read), \
-                patch.object(RC522, '_write_reg', write), patch('rc522.time.sleep'):
+                patch.object(RC522, '_write_reg', write), patch('ngoai_vi.rc522.time.sleep'):
             reader = RC522()
             self.assertEqual(reader.chip_version, 0x92)
             reader.close()

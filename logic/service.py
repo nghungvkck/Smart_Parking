@@ -6,11 +6,11 @@ import statistics
 import threading
 import time
 
-from core import normalize_uid
-from plate_ocr import plate_key
-from gate import GateController
-from hardware import Camera, CardLatch, NFC, GateServo
-from distance import DistanceSensor
+from logic.core import normalize_uid
+from logic.plate_ocr import plate_key
+from ngoai_vi.gate import GateController
+from ngoai_vi.hardware import Camera, CardLatch, NFC, GateServo
+from ngoai_vi.distance import DistanceSensor
 
 
 class Parking:

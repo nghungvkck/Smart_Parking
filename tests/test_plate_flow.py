@@ -7,11 +7,11 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
-from core import Ledger
-from service import Parking
-from audio import event_phrase
-from lcd import event_lines
-from test_helpers import enable_ocr
+from logic.core import Ledger
+from logic.service import Parking
+from ngoai_vi.audio import event_phrase
+from ngoai_vi.lcd import event_lines
+from tests.test_helpers import enable_ocr
 
 
 class HybridLedgerTests(unittest.TestCase):

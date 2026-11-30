@@ -1,4 +1,4 @@
-from test_helpers import enable_ocr
+from tests.test_helpers import enable_ocr
 from concurrent.futures import Future
 import sys
 import tempfile
@@ -9,17 +9,17 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch, call
 
-from core import Ledger
-from hardware import GateServo
-from gate import GateController
-from service import Parking
+from logic.core import Ledger
+from ngoai_vi.hardware import GateServo
+from ngoai_vi.gate import GateController
+from logic.service import Parking
 
 
 class ServoAdapterTests(unittest.TestCase):
     def test_adapter_uses_gpio27_and_no_initial_motion(self):
         gpio = Mock()
         gpio.gpiochip_open.return_value = 7
-        with patch.dict(sys.modules, {'lgpio': gpio}), patch('hardware.time.sleep'):
+        with patch.dict(sys.modules, {'lgpio': gpio}), patch('ngoai_vi.hardware.time.sleep'):
             servo = GateServo()
             gpio.gpio_claim_output.assert_called_once_with(7, 27, 0)
             gpio.tx_servo.assert_not_called()
@@ -42,7 +42,7 @@ class ServoAdapterTests(unittest.TestCase):
 
     def test_repeating_same_gate_command_does_not_rotate_again(self):
         gpio = Mock()
-        with patch.dict(sys.modules, {'lgpio': gpio}), patch('hardware.time.sleep'):
+        with patch.dict(sys.modules, {'lgpio': gpio}), patch('ngoai_vi.hardware.time.sleep'):
             servo = GateServo()
             self.addCleanup(servo.close)
             servo.set_open(True)
@@ -52,7 +52,7 @@ class ServoAdapterTests(unittest.TestCase):
 
     def test_rotation_is_bounded_and_pwm_is_off_before_return(self):
         gpio = Mock()
-        with patch.dict(sys.modules, {'lgpio': gpio}), patch('hardware.time.sleep') as sleep:
+        with patch.dict(sys.modules, {'lgpio': gpio}), patch('ngoai_vi.hardware.time.sleep') as sleep:
             servo = GateServo()
             self.addCleanup(servo.close)
             for opened in (True, False):
@@ -66,7 +66,7 @@ class ServoAdapterTests(unittest.TestCase):
 
     def test_interrupted_motion_still_stops_pwm_and_can_retry(self):
         gpio = Mock()
-        with patch.dict(sys.modules, {'lgpio': gpio}), patch('hardware.time.sleep') as sleep:
+        with patch.dict(sys.modules, {'lgpio': gpio}), patch('ngoai_vi.hardware.time.sleep') as sleep:
             servo = GateServo()
             self.addCleanup(servo.close)
             sleep.side_effect = [RuntimeError('interrupted'), None]
@@ -80,7 +80,7 @@ class ServoAdapterTests(unittest.TestCase):
 
     def test_failed_neutral_command_still_clears_rotation_pwm(self):
         gpio = Mock()
-        with patch.dict(sys.modules, {'lgpio': gpio}), patch('hardware.time.sleep'):
+        with patch.dict(sys.modules, {'lgpio': gpio}), patch('ngoai_vi.hardware.time.sleep'):
             servo = GateServo()
             self.addCleanup(servo.close)
             gpio.tx_servo.side_effect = [0, RuntimeError('neutral failed'), 0]
@@ -100,7 +100,7 @@ class ServoAdapterTests(unittest.TestCase):
                     raise RuntimeError('bad PWM micros')
             return 0
         gpio.tx_servo.side_effect = transmit
-        with patch.dict(sys.modules, {'lgpio': gpio}), patch('hardware.time.sleep'):
+        with patch.dict(sys.modules, {'lgpio': gpio}), patch('ngoai_vi.hardware.time.sleep'):
             servo = GateServo()
             servo.set_open(True)
             servo.close()
@@ -189,7 +189,7 @@ class ParkingGateTests(unittest.TestCase):
         self.root = Path(folder.name)
         self.ledger = Ledger(self.root/'test.sqlite3')
         self.ledger.register('04AABBCC', '59A1-12345')
-        self.factory = patch('service.GateController').start()
+        self.factory = patch('logic.service.GateController').start()
         self.addCleanup(patch.stopall)
         self.lcd, self.audio = Mock(), Mock()
         self.parking = Parking(self.ledger, self.root, servo_enabled=True,
@@ -254,7 +254,7 @@ class ParkingGateTests(unittest.TestCase):
 
 class DisabledServoTests(unittest.TestCase):
     def test_default_records_entry_exit_and_updates_lcd_without_servo(self):
-        with tempfile.TemporaryDirectory() as tmp, patch('service.GateServo') as factory:
+        with tempfile.TemporaryDirectory() as tmp, patch('logic.service.GateServo') as factory:
             root = Path(tmp)
             ledger = Ledger(root/'test.sqlite3')
             ledger.register('04AABBCC', 'TEST', 'Test Owner')

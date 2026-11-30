@@ -1,4 +1,4 @@
-from test_helpers import enable_ocr
+from tests.test_helpers import enable_ocr
 import array
 from concurrent.futures import Future
 import math
@@ -12,10 +12,10 @@ import unittest
 from unittest.mock import ANY, Mock, patch
 import wave
 
-from audio import ParkingAudio, event_phrase, number_words, plate_words, prepare_wave
-from core import Ledger
-from service import Parking
-from hardware import NFC
+from ngoai_vi.audio import ParkingAudio, event_phrase, number_words, plate_words, prepare_wave
+from logic.core import Ledger
+from logic.service import Parking
+from ngoai_vi.hardware import NFC
 
 
 class NFCWiringTests(unittest.TestCase):
@@ -24,7 +24,7 @@ class NFCWiringTests(unittest.TestCase):
         driver = Mock()
         driver.return_value.version = (0x52, 9, 2)
         driver.return_value.read.return_value = '00010203'
-        with patch.dict(sys.modules, {'rc522': SimpleNamespace(RC522=driver)}):
+        with patch.dict(sys.modules, {'ngoai_vi.rc522': SimpleNamespace(RC522=driver)}):
             device = NFC()
             self.assertEqual(device.version, (0x52, 9, 2))
             self.assertEqual(device.read(), '00010203')

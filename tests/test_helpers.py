@@ -1,6 +1,6 @@
 """Hardware-free OCR fixtures for transaction/output tests."""
 from unittest.mock import Mock
-from plate_ocr import PlateOCR
+from logic.plate_ocr import PlateOCR
 
 
 def enable_ocr(parking, plate='59A1-12345'):

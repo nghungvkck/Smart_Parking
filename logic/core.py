@@ -6,7 +6,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from plate_ocr import normalize_plate, plate_key
+from logic.plate_ocr import normalize_plate, plate_key
 
 DEFAULT_SETTINGS = dict(capacity=10, fee_per_block=5000, billing_seconds=10, free_seconds=0)
 

@@ -9,9 +9,9 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from unittest.mock import patch
 
-from app import make_handler
-from core import Ledger
-from service import Parking
+from app.web import make_handler
+from logic.core import Ledger
+from logic.service import Parking
 
 
 class ClearHistoryTests(unittest.TestCase):
@@ -96,7 +96,7 @@ class ClearHistoryTests(unittest.TestCase):
 
     def test_clear_never_commands_servo(self):
         self.parking.gate_is_open = True
-        with patch('service.GateServo') as factory:
+        with patch('logic.service.GateServo') as factory:
             self.parking.clear_history()
         factory.assert_not_called()
         self.assertTrue(self.parking.gate_is_open)

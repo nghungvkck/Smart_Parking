@@ -14,11 +14,11 @@ from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from app import make_handler
-from core import Ledger
-from plate_ocr import PlateOCR, normalize_plate, parse_roi
-from service import Parking
-from hardware import Camera
+from app.web import make_handler
+from logic.core import Ledger
+from logic.plate_ocr import PlateOCR, normalize_plate, parse_roi
+from logic.service import Parking
+from ngoai_vi.hardware import Camera
 
 
 def recognized(plate='59A1-12345', status='ok'):
@@ -40,8 +40,8 @@ class EngineTests(unittest.TestCase):
         return process
 
     def read(self, payload=TSV, code=0, engine=None):
-        with patch('plate_ocr.shutil.which',return_value='/usr/bin/tesseract'), \
-             patch('plate_ocr.subprocess.Popen',return_value=self.process(payload,code)) as popen:
+        with patch('logic.plate_ocr.shutil.which',return_value='/usr/bin/tesseract'), \
+             patch('logic.plate_ocr.subprocess.Popen',return_value=self.process(payload,code)) as popen:
             return (engine or PlateOCR()).recognize(b'jpeg'), popen
 
     def test_common_plate_formats_without_guessing_characters(self):
@@ -89,7 +89,7 @@ class EngineTests(unittest.TestCase):
             self.assertIsNone(result['plate'])
 
     def test_missing_engine_and_error_do_not_raise(self):
-        with patch('plate_ocr.shutil.which',return_value=None):
+        with patch('logic.plate_ocr.shutil.which',return_value=None):
             self.assertEqual(PlateOCR().recognize(b'x')['status'],'error')
         self.assertEqual(self.read(code=1)[0]['status'],'error')
 
@@ -104,8 +104,8 @@ class EngineTests(unittest.TestCase):
         def launch(*args,**kwargs):
             captured.append(kwargs['stdin'].read())
             return process
-        with patch('plate_ocr.shutil.which',return_value='tesseract'), \
-             patch('plate_ocr.subprocess.Popen',side_effect=launch):
+        with patch('logic.plate_ocr.shutil.which',return_value='tesseract'), \
+             patch('logic.plate_ocr.subprocess.Popen',side_effect=launch):
             result=PlateOCR(roi=(.05,.2,.9,.6)).recognize(source.getvalue())
         self.assertEqual(result['status'],'ok')
         cropped=Image.open(io.BytesIO(captured[0]))
@@ -118,7 +118,7 @@ class EngineTests(unittest.TestCase):
             script.write_text('#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n')
             script.chmod(0o700)
             start=time.monotonic()
-            with patch('plate_ocr.shutil.which',return_value=str(script)):
+            with patch('logic.plate_ocr.shutil.which',return_value=str(script)):
                 result=PlateOCR(timeout=1).recognize(b'image')
             self.assertEqual(result['status'],'timeout')
             self.assertLess(time.monotonic()-start,3)
@@ -136,7 +136,7 @@ class EngineTests(unittest.TestCase):
                               'time.sleep(.35)\n'
                               'print("level\\tconf\\ttext\\n5\\t95\\t59A1-12345")\n')
             script.chmod(0o700)
-            with patch('plate_ocr.shutil.which',return_value=str(script)):
+            with patch('logic.plate_ocr.shutil.which',return_value=str(script)):
                 result=PlateOCR(timeout=2).recognize(b'x'*512000)
             self.assertEqual(result['status'],'ok')
 
@@ -157,8 +157,8 @@ class IntegrationTests(unittest.TestCase):
     def test_entry_exit_keep_original_schema_cards_settings_plate_and_fee(self):
         before=self.ledger.snapshot()
         with self.ledger.connect() as db:schema=list(db.execute('SELECT sql FROM sqlite_master'))
-        with patch('core.time.time',return_value=100):entry=self.parking.scan('04AABBCC')
-        with patch('core.time.time',return_value=111):exit=self.parking.scan('04AABBCC')
+        with patch('logic.core.time.time',return_value=100):entry=self.parking.scan('04AABBCC')
+        with patch('logic.core.time.time',return_value=111):exit=self.parking.scan('04AABBCC')
         self.assertTrue(entry['ocr']['match'])
         self.assertTrue(exit['ocr']['match'])
         self.assertEqual(exit['plate'],'59A1-12345')
@@ -186,7 +186,7 @@ class IntegrationTests(unittest.TestCase):
             clock[0]+=8
             return recognized()
         self.engine.recognize.side_effect=slow_ocr
-        with patch('service.time.time',side_effect=lambda:clock[0]):
+        with patch('logic.service.time.time',side_effect=lambda:clock[0]):
             self.parking.scan('04AABBCC')
             clock[0]=111
             result=self.parking.scan('04AABBCC')
